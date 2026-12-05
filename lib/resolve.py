@@ -13,6 +13,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 
+DEFAULT_BASE = "quay.io/fedora/fedora-bootc:rawhide"
+DEFAULT_CHANNEL = "rawhide"
+
 
 def fail(msg):
     print(f"assembly error: {msg}", file=sys.stderr)
@@ -42,6 +45,14 @@ def git_owner():
     return match.group(1) if match else None
 
 
+def valid_image_reference(value):
+    return (
+        isinstance(value, str)
+        and bool(value.strip())
+        and not any(char.isspace() for char in value)
+    )
+
+
 def check(system, architectures, drivers, desktops):
     """Validate every configured machine."""
 
@@ -53,7 +64,11 @@ def check(system, architectures, drivers, desktops):
     if not isinstance(machines, dict) or not machines:
         fail("system.toml has no [machines.*] block")
 
-    default_machine = system.get("default", {}).get("machine")
+    default = system.get("default", {})
+    if not isinstance(default, dict):
+        default = {}
+
+    default_machine = default.get("machine")
 
     if default_machine not in machines:
         problems.append(
@@ -76,41 +91,63 @@ def check(system, architectures, drivers, desktops):
                 f"{name}: image must be a lowercase container image name"
             )
 
-        arch_name = machine.get("architecture")
-        arch = architectures.get(arch_name) if isinstance(
-            arch_name, str
-        ) else None
+        base = machine.get("base", DEFAULT_BASE)
+        channel = machine.get("channel", DEFAULT_CHANNEL)
 
-        if arch is None:
+        if not valid_image_reference(base):
+            problems.append(
+                f"{name}: base must be a non-empty image reference"
+            )
+
+        if not isinstance(channel, str) or not re.fullmatch(
+            r"[a-z0-9][a-z0-9._-]*", channel
+        ):
+            problems.append(
+                f"{name}: channel must contain lowercase letters, "
+                "numbers, dots, underscores or hyphens"
+            )
+
+        arch_name = machine.get("architecture")
+        arch = (
+            architectures.get(arch_name)
+            if isinstance(arch_name, str)
+            else None
+        )
+
+        if not isinstance(arch, dict):
             problems.append(
                 f"{name}: architecture={arch_name!r} is not in "
                 "catalog/architectures.toml"
             )
         elif not re.fullmatch(
             r"linux/[a-z0-9_]+",
-            arch.get("container_platform", "")
+            arch.get("container_platform", ""),
         ):
             problems.append(
                 f"{name}: invalid container_platform for {arch_name}"
             )
 
         driver_name = machine.get("driver")
-        driver = drivers.get(driver_name) if isinstance(
-            driver_name, str
-        ) else None
+        driver = (
+            drivers.get(driver_name)
+            if isinstance(driver_name, str)
+            else None
+        )
 
-        if driver is None:
+        if not isinstance(driver, dict):
             problems.append(
                 f"{name}: driver={driver_name!r} is not in "
                 "catalog/drivers.toml"
             )
 
         desktop_name = machine.get("desktop")
-        desktop = desktops.get(desktop_name) if isinstance(
-            desktop_name, str
-        ) else None
+        desktop = (
+            desktops.get(desktop_name)
+            if isinstance(desktop_name, str)
+            else None
+        )
 
-        if desktop is None:
+        if not isinstance(desktop, dict):
             problems.append(
                 f"{name}: desktop={desktop_name!r} is not in "
                 "catalog/desktops.toml"
@@ -164,17 +201,25 @@ def check(system, architectures, drivers, desktops):
                     "needs groups or packages"
                 )
 
-        if driver is not None and desktop is not None and arch is not None:
+        if (
+            isinstance(driver, dict)
+            and isinstance(desktop, dict)
+            and isinstance(arch, dict)
+        ):
             groups = desktop.get("groups", [])
             packages = desktop.get("packages", [])
             extra = " +cuda" if machine.get("cuda") else ""
 
-            lines.append(
-                f"{name}: {arch_name} {arch['container_platform']} | "
-                f"{image} = {desktop_name} "
-                f"{len(groups)} groups + {len(packages)} packages + "
-                f"{driver_name}{extra}"
-            )
+            if isinstance(groups, list) and isinstance(packages, list):
+                lines.append(
+                    f"{name}: {arch_name} "
+                    f"{arch['container_platform']} | "
+                    f"{image} = {desktop_name} "
+                    f"{len(groups)} groups + "
+                    f"{len(packages)} packages + "
+                    f"{driver_name}{extra} | "
+                    f"{channel} | {base}"
+                )
 
     if problems:
         fail("; ".join(problems))
@@ -220,9 +265,13 @@ def main():
 
         return
 
+    default = system.get("default", {})
+    if not isinstance(default, dict):
+        default = {}
+
     machine_name = (
         args.machine
-        or system.get("default", {}).get("machine")
+        or default.get("machine")
     )
 
     if machine_name not in system["machines"]:
@@ -261,6 +310,8 @@ def main():
         "MACHINE": machine_name,
         "OWNER": owner,
         "IMAGE": f"ghcr.io/{owner}/{machine['image']}",
+        "BASE": machine.get("base", DEFAULT_BASE),
+        "CHANNEL": machine.get("channel", DEFAULT_CHANNEL),
         "ARCHITECTURE": machine["architecture"],
         "CONTAINER_PLATFORM": architecture["container_platform"],
         "FEDORA_ARCH": architecture.get("fedora_arch", ""),
