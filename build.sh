@@ -2,7 +2,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Assemble base + driver + desktop + overlay into one image.
+# Fedora Rawhide rolling-release Bootc Atomic image assembler.
+# Supports multiple x86-64 desktops and GPU driver configurations.
 #
 #   bash build.sh
 #   bash build.sh --machine main --tag 20261206 --push
@@ -10,8 +11,8 @@ set -euo pipefail
 #   bash build.sh --stop-after driver
 #   bash build.sh --chunkah
 #
-# Override the base image:
-#   BASE=quay.io/fedora/fedora-bootc:rawhide bash build.sh
+# The default base always tracks Fedora Rawhide.
+# Do not pin this image to a stable Fedora release or digest.
 
 cd "$(dirname "$0")"
 
@@ -21,8 +22,7 @@ Usage: bash build.sh [options]
 
   --machine NAME       machine block from system.toml
   --tag TAG            image tag (default: UTC+8 date + short git sha)
-  --owner NAME         registry owner (default: GITHUB_REPOSITORY_OWNER,
-                       then git remote, then "local")
+  --owner NAME         registry owner
   --push               push TAG and move the :rawhide channel tag
   --dry-run            print the resolved assembly and exit
   --stop-after STAGE   base | driver | desktop
@@ -111,7 +111,7 @@ fi
 while IFS= read -r -d '' key &&
       IFS= read -r -d '' value; do
   case "$key" in
-    MACHINE|OWNER|IMAGE|ARCHITECTURE|CONTAINER_PLATFORM|FEDORA_ARCH|DESKTOP|DESKTOP_GROUPS|DESKTOP_REMOVE|DRIVER|DRIVER_KIND|DRIVER_AKMOD|DRIVER_PKGS|DRIVER_FIRMWARE|DRIVER_CLOSED)
+    MACHINE|OWNER|IMAGE|ARCHITECTURE|CONTAINER_PLATFORM|FEDORA_ARCH|DESKTOP|DESKTOP_GROUPS|DESKTOP_PACKAGES|DESKTOP_REMOVE|DRIVER|DRIVER_KIND|DRIVER_AKMOD|DRIVER_PKGS|DRIVER_FIRMWARE|DRIVER_CLOSED)
       ;;
     *)
       echo "unexpected resolver key: $key" >&2
@@ -133,32 +133,29 @@ REGISTRY="ghcr.io/$OWNER"
   git rev-parse --short HEAD 2>/dev/null || echo dev
 )"
 
-# GROUPS is a Bash builtin. Use DESKTOP_GROUPS instead.
-case "$DESKTOP_GROUPS" in
-  *"@"*) ;;
-  *)
-    echo "bad group list: $DESKTOP_GROUPS" >&2
-    exit 1
-    ;;
-esac
+# A desktop may use comps groups, packages, or both.
+if [ -z "$DESKTOP_GROUPS" ] && [ -z "$DESKTOP_PACKAGES" ]; then
+  echo "desktop has neither groups nor packages" >&2
+  exit 1
+fi
 
-# Skip overlay when it only contains documentation.
 OVERLAY_FILES="$(
   find overlay -mindepth 1 ! -name 'README.md' 2>/dev/null |
     head -1 || true
 )"
 
-echo "machine     $MACHINE"
+echo "machine      $MACHINE"
 echo "architecture $ARCHITECTURE"
 echo "platform     $CONTAINER_PLATFORM"
-echo "image       $IMAGE:$TAG (channel :rawhide)"
-echo "base        $BASE"
-echo "driver      $DRIVER (kind=$DRIVER_KIND)"
-echo "desktop     $DESKTOP"
-echo "groups      $DESKTOP_GROUPS"
-echo "remove      ${DESKTOP_REMOVE:-(none)}"
-echo "own files   ${OVERLAY_FILES:-(none)}"
-echo "chunkah     $CHUNKAH"
+echo "image        $IMAGE:$TAG (channel :rawhide)"
+echo "base         $BASE"
+echo "driver       $DRIVER (kind=$DRIVER_KIND)"
+echo "desktop      $DESKTOP"
+echo "groups       ${DESKTOP_GROUPS:-(none)}"
+echo "packages     ${DESKTOP_PACKAGES:-(none)}"
+echo "remove       ${DESKTOP_REMOVE:-(none)}"
+echo "own files    ${OVERLAY_FILES:-(none)}"
+echo "chunkah      $CHUNKAH"
 
 if [ "$DRY" = 1 ]; then
   exit 0
@@ -194,8 +191,8 @@ stop_here() {
 }
 
 # ---- 1. Base ----------------------------------------------------------------
+# Always pull the current upstream Fedora Rawhide Bootc image.
 
-# Always pull the upstream base image.
 retry 3 podman pull \
   --platform "$CONTAINER_PLATFORM" \
   "$BASE" >/dev/null
@@ -238,6 +235,7 @@ podman build \
   --platform "$CONTAINER_PLATFORM" \
   --build-arg "BASE=$CUR" \
   --build-arg "GROUPS=$DESKTOP_GROUPS" \
+  --build-arg "PACKAGES=$DESKTOP_PACKAGES" \
   --build-arg "REMOVE=$DESKTOP_REMOVE" \
   -t "$NEXT" \
   -f stages/desktop.Containerfile .
