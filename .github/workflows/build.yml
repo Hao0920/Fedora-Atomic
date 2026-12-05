@@ -1,7 +1,5 @@
-name: build
 
-# Nightly assembly of the rolling image, plus manual runs with a stage limit.
-# There is no release here: the same workflow always builds the newest rawhide.
+name: build
 
 on:
   workflow_dispatch:
@@ -9,22 +7,23 @@ on:
       stop_after:
         description: "Stop after this stage (all = finish the image)"
         type: choice
-        options: [all, base, driver, desktop]
+        options:
+          - all
+          - base
+          - driver
+          - desktop
         default: all
       push:
         description: "Push the result to ghcr.io"
         type: boolean
-        default: true
+        default: false
   schedule:
-    # UTC 19:17 = 03:17 Asia/Shanghai, off the hour
     - cron: "17 19 * * *"
 
 permissions:
   contents: read
   packages: write
 
-# One build at a time. Repeated triggers queue behind the running one instead
-# of racing for the :rawhide tag.
 concurrency:
   group: build
   cancel-in-progress: false
@@ -33,45 +32,77 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 150
+
     steps:
-      - uses: actions/checkout@v5
+      - name: Checkout
+        uses: actions/checkout@v5
 
       - name: Resolve run options
         id: opts
+        shell: bash
         run: |
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             echo "stop=${{ inputs.stop_after }}" >> "$GITHUB_OUTPUT"
             echo "push=${{ inputs.push }}" >> "$GITHUB_OUTPUT"
           else
             echo "stop=all" >> "$GITHUB_OUTPUT"
-            echo "push=true" >> "$GITHUB_OUTPUT"
+            echo "push=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Free disk space (only when short)
+      - name: Free disk space
         run: |
-          avail() { df -BG --output=avail / | tail -1 | tr -dc '0-9'; }
+          avail() {
+            df -BG --output=avail / | tail -1 | tr -dc '0-9'
+          }
+
           echo "free before: $(avail) GB"
+
           if [ "$(avail)" -lt 30 ]; then
             echo "under 30 GB, dropping preinstalled SDKs"
-            sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
-                        /opt/hostedtoolcache/CodeQL /usr/local/share/boost || true
+            sudo rm -rf \
+              /usr/share/dotnet \
+              /usr/local/lib/android \
+              /opt/ghc \
+              /opt/hostedtoolcache/CodeQL \
+              /usr/local/share/boost || true
           fi
+
           if [ "$(avail)" -lt 20 ]; then
             echo "still under 20 GB, purging toolchains"
-            sudo apt-get -qq purge -y '^llvm-.*' '^temurin-.*' '^mongodb-.*' '^mysql-.*' || true
+            sudo apt-get -qq purge -y \
+              '^llvm-.*' \
+              '^temurin-.*' \
+              '^mongodb-.*' \
+              '^mysql-.*' || true
             sudo apt-get -qq autoremove -y || true
           fi
+
           echo "free after: $(avail) GB"
 
       - name: Install podman
         run: |
           sudo apt-get -qq update
-          sudo apt-get -qq install -y podman uidmap slirp4netns fuse-overlayfs
+          sudo apt-get -qq install -y \
+            podman \
+            uidmap \
+            slirp4netns \
+            fuse-overlayfs
           podman --version
 
       - name: Log in to ghcr.io
         if: steps.opts.outputs.push == 'true'
-        run: echo "${{ github.token }}" | podman login ghcr.io -u "${{ github.actor }}" --password-stdin
+        run: |
+          echo "${{ github.token }}" |
+            podman login ghcr.io \
+              -u "${{ github.actor }}" \
+              --password-stdin
+
+      - name: Validate configuration
+        env:
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          python3 lib/resolve.py --check
+          bash build.sh --owner "$OWNER" --dry-run
 
       - name: Assemble
         env:
@@ -79,26 +110,33 @@ jobs:
           STOP: ${{ steps.opts.outputs.stop }}
           PUSH: ${{ steps.opts.outputs.push }}
         run: |
+          set -euo pipefail
           set -o pipefail
-          args=(--owner "$OWNER")
-          if [ "$STOP" != "all" ]; then args+=(--stop-after "$STOP"); fi
-          if [ "$PUSH" = "true" ]; then args+=(--push); fi
 
-          # dry run first: a typo in system.toml or catalog/ fails in seconds,
-          # not forty minutes in
-          bash build.sh --dry-run "${args[@]}" 2>&1 | tee dry-run.log
+          args=(--owner "$OWNER")
+
+          if [ "$STOP" != "all" ]; then
+            args+=(--stop-after "$STOP")
+          fi
+
+          if [ "$PUSH" = "true" ]; then
+            args+=(--push)
+          fi
+
           bash build.sh "${args[@]}" 2>&1 | tee build.log
 
-      - name: Keep the log
+      - name: Keep build logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: build-log-${{ github.run_id }}
-          path: |
-            dry-run.log
-            build.log
-          retention-days: 3
+          path: build.log
+          if-no-files-found: ignore
+          retention-days: 7
 
-      - name: Show what was built
+      - name: Show built images
         if: always()
-        run: podman images --format '{{.Repository}}:{{.Tag}} {{.Size}}' | head -10
+        run: |
+          podman images \
+            --format '{{.Repository}}:{{.Tag}} {{.Size}}' |
+            head -20
