@@ -1,12 +1,12 @@
-# Desktop shelf: a desktop = a set of Fedora comps groups + packages to remove.
+
+# Fedora Rawhide rolling-release desktop catalog.
 #
-# Group names are the plain comps ones: `dnf5 group list` shows them and they
-# live under /usr/share/comps. Always list the groups, never an environment
-# name such as @kde-desktop-environment: what an environment expands to drifts
-# with Fedora's comps, and then the image contents are no longer yours to
-# predict.
+# This project builds Fedora Bootc Atomic desktop images.
+# Rawhide remains the base distribution and tracks upstream updates.
 #
-# A package in remove that is not installed is skipped, it never fails a build.
+# A desktop can use Fedora comps groups, individual RPM packages, or both.
+# Applications intended for Flatpak should generally not be baked into
+# the base image.
 
 [kde]
 groups = [
@@ -16,15 +16,11 @@ groups = [
   "kde-desktop",
 ]
 remove = [
-  # applications belong in Flatpak, keep them out of the image
   "firefox",
-  # not used on a single-seat desktop: remote desktop, cloud drives,
-  # the mail/calendar backends, Samba usershares
   "krfb", "krdp", "kio-gdrive",
   "kaccounts-integration-qt6", "kaccounts-providers",
   "akonadi-server", "akonadi-server-mysql",
   "samba-usershares",
-  # documentation, welcome screen, help centre
   "khelpcenter", "plasma-welcome", "plasma-desktop-doc",
 ]
 
@@ -35,7 +31,11 @@ groups = [
   "desktop-accessibility", "guest-desktop-agents", "dial-up",
   "gnome-desktop",
 ]
-remove = ["firefox", "yelp", "gnome-tour"]
+remove = [
+  "firefox",
+  "yelp",
+  "gnome-tour",
+]
 
 [sway]
 groups = [
@@ -44,4 +44,34 @@ groups = [
   "guest-desktop-agents", "dial-up",
   "swaywm",
 ]
-remove = ["firefox"]
+remove = [
+  "firefox",
+]
+
+[budgie]
+groups = [
+  "core", "base-graphical", "base-x", "standard", "fonts",
+  "multimedia", "printing", "input-methods",
+  "networkmanager-submodules", "hardware-support",
+  "desktop-accessibility", "guest-desktop-agents", "dial-up",
+]
+packages = [
+  "budgie-desktop",
+]
+remove = [
+  "firefox",
+]
+
+[cosmic]
+groups = [
+  "core", "base-graphical", "base-x", "standard", "fonts",
+  "multimedia", "printing", "input-methods",
+  "networkmanager-submodules", "hardware-support",
+  "desktop-accessibility", "guest-desktop-agents", "dial-up",
+]
+packages = [
+  "cosmic-session",
+]
+remove = [
+  "firefox",
+]
