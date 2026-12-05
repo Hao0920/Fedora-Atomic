@@ -1,9 +1,17 @@
-
+```yaml
 name: build
 
 on:
   workflow_dispatch:
     inputs:
+      machine:
+        description: "Machine profile"
+        type: choice
+        options:
+          - legacy
+          - modern
+          - amd-intel
+        default: modern
       stop_after:
         description: "Stop after this stage (all = finish the image)"
         type: choice
@@ -42,9 +50,11 @@ jobs:
         shell: bash
         run: |
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "machine=${{ inputs.machine }}" >> "$GITHUB_OUTPUT"
             echo "stop=${{ inputs.stop_after }}" >> "$GITHUB_OUTPUT"
             echo "push=${{ inputs.push }}" >> "$GITHUB_OUTPUT"
           else
+            echo "machine=modern" >> "$GITHUB_OUTPUT"
             echo "stop=all" >> "$GITHUB_OUTPUT"
             echo "push=false" >> "$GITHUB_OUTPUT"
           fi
@@ -100,13 +110,15 @@ jobs:
       - name: Validate configuration
         env:
           OWNER: ${{ github.repository_owner }}
+          MACHINE: ${{ steps.opts.outputs.machine }}
         run: |
           python3 lib/resolve.py --check
-          bash build.sh --owner "$OWNER" --dry-run
+          bash build.sh --owner "$OWNER" --machine "$MACHINE" --dry-run
 
       - name: Assemble
         env:
           OWNER: ${{ github.repository_owner }}
+          MACHINE: ${{ steps.opts.outputs.machine }}
           STOP: ${{ steps.opts.outputs.stop }}
           PUSH: ${{ steps.opts.outputs.push }}
         run: |
@@ -114,6 +126,7 @@ jobs:
           set -o pipefail
 
           args=(--owner "$OWNER")
+          args+=(--machine "$MACHINE")
 
           if [ "$STOP" != "all" ]; then
             args+=(--stop-after "$STOP")
@@ -131,12 +144,4 @@ jobs:
         with:
           name: build-log-${{ github.run_id }}
           path: build.log
-          if-no-files-found: ignore
-          retention-days: 7
-
-      - name: Show built images
-        if: always()
-        run: |
-          podman images \
-            --format '{{.Repository}}:{{.Tag}} {{.Size}}' |
-            head -20
+         
