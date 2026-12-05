@@ -35,7 +35,7 @@ RUN truncate -s 0 /etc/machine-id || rm -f /etc/machine-id
 # Clean build-time leftovers.
 RUN set -eux; \
     dnf5 -y clean all; \
-    rm -f /var/log/dnf5.log* /var/log/dnf.log* /var/log/hawkey.log*; \
+    rm -f /var/log/dnf5.log* /var/log/dnf.log* /var/log/hawkey.log* /var/log/akmods/akmods.log*; \
     rm -rf /var/lib/dnf /var/cache/* /tmp/* /var/tmp/*
 
 # Strict Bootc lint.
