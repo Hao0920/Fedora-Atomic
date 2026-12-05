@@ -26,9 +26,10 @@ RUN install -d /usr/lib/modules-load.d && \
 # "46" depending on the compose, so writing it out keeps this file stable
 # across Fedora version bumps.
 RUN set -eux; \
+    fedora_ver="$(rpm -E %fedora)" \
     dnf5 -y --setopt=install_weak_deps=False install \
-      https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-45.noarch.rpm \
-      https://mirrors.rpmfusion.org/nonfree/fedora/rpmfusion-nonfree-release-45.noarch.rpm; \
+      "https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-${fedora_ver}.noarch.rpm" \
+      "https://mirrors.rpmfusion.org/nonfree/fedora/rpmfusion-nonfree-release-${fedora_ver}.noarch.rpm"
     rm -f /usr/share/dnf5/repos.d/rpmfusion-*.repo /etc/yum.repos.d/rpmfusion-*.repo; \
     test -s /usr/share/pki/rpm-gpg/RPM-GPG-KEY-rpmfusion-free-fedora-rawhide; \
     test -s /usr/share/pki/rpm-gpg/RPM-GPG-KEY-rpmfusion-nonfree-fedora-rawhide; \
