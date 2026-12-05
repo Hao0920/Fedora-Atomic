@@ -299,7 +299,7 @@ if [ "$CHUNKAH" = 1 ]; then
 
   podman rmi "$CUR" || true
 
-  FINAL="$(podman pull "oci:$OUT/chunked")"
+  FINAL="$(podman pull --quiet "oci:$OUT/chunked")"
 
   cleanup_chunkah
   trap - EXIT
