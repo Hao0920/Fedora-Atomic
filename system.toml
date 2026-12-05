@@ -1,13 +1,33 @@
 
 # System assembly configuration.
-# Each machine selects one architecture, GPU driver and desktop.
+# Each machine selects its own base, GPU driver and desktop.
 
 [default]
-machine = "main"
+machine = "modern"
 
-[machines.main]
+[machines.legacy]
 architecture = "x86_64"
-image = "fedora-atomic"
+base = "quay.io/bootc-devel/fedora-bootc-45-standard"
+channel = "stable"
+image = "fedora-atomic-legacy"
 driver = "nvidia-580"
+desktop = "kde"
+cuda = false
+
+[machines.modern]
+architecture = "x86_64"
+base = "quay.io/fedora/fedora-bootc:rawhide"
+channel = "rawhide"
+image = "fedora-atomic-modern"
+driver = "nvidia-620"
+desktop = "kde"
+cuda = false
+
+[machines.amd-intel]
+architecture = "x86_64"
+base = "quay.io/fedora/fedora-bootc:rawhide"
+channel = "rawhide"
+image = "fedora-atomic-open-gpu"
+driver = "none"
 desktop = "kde"
 cuda = false
