@@ -1,0 +1,8 @@
+# Supported CPU architectures.
+# Add new architectures here when their Fedora Bootc
+# images and build dependencies have been validated.
+
+[x86_64]
+label = "x86_64 / AMD64"
+container_platform = "linux/amd64"
+fedora_arch = "x86_64"
