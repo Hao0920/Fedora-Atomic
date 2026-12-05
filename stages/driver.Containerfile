@@ -17,29 +17,50 @@ COPY stages/driver/files/ /
 RUN install -d /usr/lib/modules-load.d && \
     printf '%s\n' nvidia_drm nvidia_uvm > /usr/lib/modules-load.d/nvidia.conf
 
-# RPM Fusion release packages require a fixed Fedora system-release version.
-# Rawhide may not provide that capability, so install the packages without
-# dependency checks and use only their Rawhide signing keys.
+# Configure the official RPM Fusion Rawhide repositories.
+# Do not install release RPMs: their system-release dependency is tied to
+# a Fedora version and their download URLs may not exist during Rawhide transitions.
 RUN set -eux; \
-    fedora_ver="$(rpm -E %fedora)"; \
-    rpm -Uvh --nodeps \
-      "https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-${fedora_ver}.noarch.rpm" \
-      "https://mirrors.rpmfusion.org/nonfree/fedora/rpmfusion-nonfree-release-${fedora_ver}.noarch.rpm"; \
-    rm -f /usr/share/dnf5/repos.d/rpmfusion-*.repo /etc/yum.repos.d/rpmfusion-*.repo; \
-    test -s /usr/share/pki/rpm-gpg/RPM-GPG-KEY-rpmfusion-free-fedora-rawhide; \
-    test -s /usr/share/pki/rpm-gpg/RPM-GPG-KEY-rpmfusion-nonfree-fedora-rawhide; \
+    command -v curl >/dev/null 2>&1 || dnf5 -y install curl-minimal; \
+    install -d -m 0755 /etc/yum.repos.d /usr/share/pki/rpm-gpg; \
+    rm -f /usr/share/dnf5/repos.d/rpmfusion-*.repo \
+          /etc/yum.repos.d/rpmfusion-*.repo; \
+    curl -fL --retry 3 --retry-all-errors \
+      https://download1.rpmfusion.org/free/fedora/RPM-GPG-KEY-rpmfusion-free-fedora-2020 \
+      -o /usr/share/pki/rpm-gpg/RPM-GPG-KEY-rpmfusion-free-fedora-2020; \
+    curl -fL --retry 3 --retry-all-errors \
+      https://download1.rpmfusion.org/nonfree/fedora/RPM-GPG-KEY-rpmfusion-nonfree-fedora-2020 \
+      -o /usr/share/pki/rpm-gpg/RPM-GPG-KEY-rpmfusion-nonfree-fedora-2020; \
+    grep -q 'BEGIN PGP PUBLIC KEY BLOCK' /usr/share/pki/rpm-gpg/RPM-GPG-KEY-rpmfusion-free-fedora-2020; \
+    grep -q 'BEGIN PGP PUBLIC KEY BLOCK' /usr/share/pki/rpm-gpg/RPM-GPG-KEY-rpmfusion-nonfree-fedora-2020; \
+    ln -sf RPM-GPG-KEY-rpmfusion-free-fedora-2020 \
+      /usr/share/pki/rpm-gpg/RPM-GPG-KEY-rpmfusion-free-fedora-latest; \
+    ln -sf RPM-GPG-KEY-rpmfusion-free-fedora-2020 \
+      /usr/share/pki/rpm-gpg/RPM-GPG-KEY-rpmfusion-free-fedora-rawhide; \
+    ln -sf RPM-GPG-KEY-rpmfusion-nonfree-fedora-2020 \
+      /usr/share/pki/rpm-gpg/RPM-GPG-KEY-rpmfusion-nonfree-fedora-latest; \
+    ln -sf RPM-GPG-KEY-rpmfusion-nonfree-fedora-2020 \
+      /usr/share/pki/rpm-gpg/RPM-GPG-KEY-rpmfusion-nonfree-fedora-rawhide; \
+    rpm --import /usr/share/pki/rpm-gpg/RPM-GPG-KEY-rpmfusion-free-fedora-2020; \
+    rpm --import /usr/share/pki/rpm-gpg/RPM-GPG-KEY-rpmfusion-nonfree-fedora-2020; \
     printf '%s\n' \
       '[rpmfusion-free-rawhide]' \
-      'name=RPM Fusion Free (rawhide)' \
+      'name=RPM Fusion for Fedora Rawhide - Free' \
       'metalink=https://mirrors.rpmfusion.org/metalink?repo=free-fedora-rawhide&arch=$basearch' \
-      'enabled=1' 'gpgcheck=1' 'repo_gpgcheck=0' 'metadata_expire=6h' \
-      'gpgkey=file:///usr/share/pki/rpm-gpg/RPM-GPG-KEY-rpmfusion-free-fedora-rawhide' \
+      'enabled=1' \
+      'enabled_metadata=1' \
+      'type=rpm-md' \
+      'gpgcheck=1' \
+      'gpgkey=file:///usr/share/pki/rpm-gpg/RPM-GPG-KEY-rpmfusion-free-fedora-latest file:///usr/share/pki/rpm-gpg/RPM-GPG-KEY-rpmfusion-free-fedora-rawhide' \
       '' \
       '[rpmfusion-nonfree-rawhide]' \
-      'name=RPM Fusion Nonfree (rawhide)' \
+      'name=RPM Fusion for Fedora Rawhide - Nonfree' \
       'metalink=https://mirrors.rpmfusion.org/metalink?repo=nonfree-fedora-rawhide&arch=$basearch' \
-      'enabled=1' 'gpgcheck=1' 'repo_gpgcheck=0' 'metadata_expire=6h' \
-      'gpgkey=file:///usr/share/pki/rpm-gpg/RPM-GPG-KEY-rpmfusion-nonfree-fedora-rawhide' \
+      'enabled=1' \
+      'enabled_metadata=1' \
+      'type=rpm-md' \
+      'gpgcheck=1' \
+      'gpgkey=file:///usr/share/pki/rpm-gpg/RPM-GPG-KEY-rpmfusion-nonfree-fedora-latest file:///usr/share/pki/rpm-gpg/RPM-GPG-KEY-rpmfusion-nonfree-fedora-rawhide' \
       > /etc/yum.repos.d/rpmfusion-rawhide.repo; \
     dnf5 -y makecache
 
@@ -52,8 +73,6 @@ RUN set -eux; \
     echo "kernel: $kver"; \
     dnf5 -y --setopt=install_weak_deps=False install akmods kmodtool "kernel-devel-$kver"; \
     getent passwd akmods >/dev/null || systemd-sysusers /usr/lib/sysusers.d/akmods.conf; \
-    # there is no GPU inside the build container, so akmods refuses to build;
-    # this macro turns the hardware probe off
     install -d /usr/lib/rpm/macros.d; \
     echo '%_without_kmod_nvidia_detect 1' > /usr/lib/rpm/macros.d/macros.nvidia-closed; \
     test "$(rpm --eval '%{?_without_kmod_nvidia_detect}')" = 1; \
