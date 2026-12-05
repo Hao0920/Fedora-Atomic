@@ -115,18 +115,65 @@ def check(system, architectures, drivers, desktops):
                 f"{name}: desktop={desktop_name!r} is not in "
                 "catalog/desktops.toml"
             )
-        elif not isinstance(desktop.get("groups"), list) or not desktop["groups"]:
-            problems.append(
-                f"{name}: desktop {desktop_name!r} has no package groups"
-            )
+        else:
+            groups = desktop.get("groups", [])
+            packages = desktop.get("packages", [])
+            remove = desktop.get("remove", [])
+
+            if not isinstance(groups, list):
+                problems.append(
+                    f"{name}: desktop groups must be a list"
+                )
+            elif not all(
+                isinstance(item, str) and item for item in groups
+            ):
+                problems.append(
+                    f"{name}: desktop groups contain invalid entries"
+                )
+
+            if not isinstance(packages, list):
+                problems.append(
+                    f"{name}: desktop packages must be a list"
+                )
+            elif not all(
+                isinstance(item, str) and item for item in packages
+            ):
+                problems.append(
+                    f"{name}: desktop packages contain invalid entries"
+                )
+
+            if not isinstance(remove, list):
+                problems.append(
+                    f"{name}: desktop remove must be a list"
+                )
+            elif not all(
+                isinstance(item, str) and item for item in remove
+            ):
+                problems.append(
+                    f"{name}: desktop remove contains invalid entries"
+                )
+
+            if (
+                isinstance(groups, list)
+                and isinstance(packages, list)
+                and not groups
+                and not packages
+            ):
+                problems.append(
+                    f"{name}: desktop {desktop_name!r} "
+                    "needs groups or packages"
+                )
 
         if driver is not None and desktop is not None and arch is not None:
+            groups = desktop.get("groups", [])
+            packages = desktop.get("packages", [])
             extra = " +cuda" if machine.get("cuda") else ""
 
             lines.append(
                 f"{name}: {arch_name} {arch['container_platform']} | "
                 f"{image} = {desktop_name} "
-                f"{len(desktop['groups'])} groups + {driver_name}{extra}"
+                f"{len(groups)} groups + {len(packages)} packages + "
+                f"{driver_name}{extra}"
             )
 
     if problems:
@@ -205,10 +252,10 @@ def main():
     if machine.get("cuda") and kind != "nvidia":
         fail(f"{machine_name}: cuda only applies to an nvidia driver")
 
-    packages = list(driver.get("packages", []))
+    driver_packages = list(driver.get("packages", []))
 
     if machine.get("cuda") and driver.get("cuda_package"):
-        packages.append(driver["cuda_package"])
+        driver_packages.append(driver["cuda_package"])
 
     values = {
         "MACHINE": machine_name,
@@ -219,7 +266,10 @@ def main():
         "FEDORA_ARCH": architecture.get("fedora_arch", ""),
         "DESKTOP": machine["desktop"],
         "DESKTOP_GROUPS": " ".join(
-            "@" + group for group in desktop["groups"]
+            "@" + group for group in desktop.get("groups", [])
+        ),
+        "DESKTOP_PACKAGES": " ".join(
+            desktop.get("packages", [])
         ),
         "DESKTOP_REMOVE": " ".join(
             desktop.get("remove", [])
@@ -227,7 +277,7 @@ def main():
         "DRIVER": machine["driver"],
         "DRIVER_KIND": kind,
         "DRIVER_AKMOD": driver.get("akmod", ""),
-        "DRIVER_PKGS": " ".join(packages),
+        "DRIVER_PKGS": " ".join(driver_packages),
         "DRIVER_FIRMWARE": driver.get("firmware", "keep"),
         "DRIVER_CLOSED": (
             "1" if driver.get("require_closed") else "0"
