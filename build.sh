@@ -2,17 +2,18 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Fedora Rawhide rolling-release Bootc Atomic image assembler.
-# Supports multiple x86-64 desktops and GPU driver configurations.
+# Fedora Bootc Atomic image assembler.
 #
+# Examples:
 #   bash build.sh
-#   bash build.sh --machine main --tag 20261206 --push
-#   bash build.sh --dry-run
+#   bash build.sh --machine main --dry-run
+#   bash build.sh --machine main --tag 20261206
 #   bash build.sh --stop-after driver
 #   bash build.sh --chunkah
+#   bash build.sh --push
 #
-# The default base always tracks Fedora Rawhide.
-# Do not pin this image to a stable Fedora release or digest.
+# Environment:
+#   BASE                 override the configured base image
 
 cd "$(dirname "$0")"
 
@@ -23,17 +24,17 @@ Usage: bash build.sh [options]
   --machine NAME       machine block from system.toml
   --tag TAG            image tag (default: UTC+8 date + short git sha)
   --owner NAME         registry owner
-  --push               push TAG and move the :rawhide channel tag
+  --push               push TAG and move the configured channel tag
   --dry-run            print the resolved assembly and exit
   --stop-after STAGE   base | driver | desktop
   --chunkah            split the final image into rpm-level layers
 
 Environment:
-  BASE                 override the base image
+  BASE                 override the configured base image
 EOF
 }
 
-BASE="${BASE:-quay.io/fedora/fedora-bootc:rawhide}"
+BASE_OVERRIDE="${BASE:-}"
 
 MACHINE=""
 TAG=""
@@ -111,7 +112,7 @@ fi
 while IFS= read -r -d '' key &&
       IFS= read -r -d '' value; do
   case "$key" in
-    MACHINE|OWNER|IMAGE|ARCHITECTURE|CONTAINER_PLATFORM|FEDORA_ARCH|DESKTOP|DESKTOP_GROUPS|DESKTOP_PACKAGES|DESKTOP_REMOVE|DRIVER|DRIVER_KIND|DRIVER_AKMOD|DRIVER_PKGS|DRIVER_FIRMWARE|DRIVER_CLOSED)
+    MACHINE|OWNER|IMAGE|BASE|CHANNEL|ARCHITECTURE|CONTAINER_PLATFORM|FEDORA_ARCH|DESKTOP|DESKTOP_GROUPS|DESKTOP_PACKAGES|DESKTOP_REMOVE|DRIVER|DRIVER_KIND|DRIVER_AKMOD|DRIVER_PKGS|DRIVER_FIRMWARE|DRIVER_CLOSED)
       ;;
     *)
       echo "unexpected resolver key: $key" >&2
@@ -124,6 +125,14 @@ done < "$RESOLVED_FILE"
 
 rm -f "$RESOLVED_FILE"
 trap - EXIT
+
+# Environment override takes precedence over system.toml.
+if [ -n "$BASE_OVERRIDE" ]; then
+  BASE="$BASE_OVERRIDE"
+fi
+
+: "${BASE:?resolver did not provide BASE}"
+: "${CHANNEL:?resolver did not provide CHANNEL}"
 
 REGISTRY="ghcr.io/$OWNER"
 
@@ -147,7 +156,8 @@ OVERLAY_FILES="$(
 echo "machine      $MACHINE"
 echo "architecture $ARCHITECTURE"
 echo "platform     $CONTAINER_PLATFORM"
-echo "image        $IMAGE:$TAG (channel :rawhide)"
+echo "image        $IMAGE:$TAG"
+echo "channel      $IMAGE:$CHANNEL"
 echo "base         $BASE"
 echo "driver       $DRIVER (kind=$DRIVER_KIND)"
 echo "desktop      $DESKTOP"
@@ -156,6 +166,7 @@ echo "packages     ${DESKTOP_PACKAGES:-(none)}"
 echo "remove       ${DESKTOP_REMOVE:-(none)}"
 echo "own files    ${OVERLAY_FILES:-(none)}"
 echo "chunkah      $CHUNKAH"
+echo "push         $PUSH"
 
 if [ "$DRY" = 1 ]; then
   exit 0
@@ -191,7 +202,6 @@ stop_here() {
 }
 
 # ---- 1. Base ----------------------------------------------------------------
-# Always pull the current upstream Fedora Rawhide Bootc image.
 
 retry 3 podman pull \
   --platform "$CONTAINER_PLATFORM" \
@@ -299,17 +309,19 @@ fi
 
 # ---- 6. Final tags ----------------------------------------------------------
 
-podman tag "$FINAL" "$IMAGE:$TAG" "$IMAGE:rawhide"
+podman tag "$FINAL" "$IMAGE:$TAG"
+podman tag "$FINAL" "$IMAGE:$CHANNEL"
 
 if [ "$PUSH" = 0 ]; then
   echo "built: $IMAGE:$TAG (not pushed)"
+  echo "channel tag: $IMAGE:$CHANNEL (not pushed)"
   exit 0
 fi
 
 # ---- 7. Push ----------------------------------------------------------------
 
 retry 3 podman push "$IMAGE:$TAG"
-retry 3 podman push "$IMAGE:rawhide"
+retry 3 podman push "$IMAGE:$CHANNEL"
 
 echo "pushed: $IMAGE:$TAG"
-echo "pushed: $IMAGE:rawhide"
+echo "pushed: $IMAGE:$CHANNEL"
