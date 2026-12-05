@@ -1,0 +1,47 @@
+# Desktop shelf: a desktop = a set of Fedora comps groups + packages to remove.
+#
+# Group names are the plain comps ones: `dnf5 group list` shows them and they
+# live under /usr/share/comps. Always list the groups, never an environment
+# name such as @kde-desktop-environment: what an environment expands to drifts
+# with Fedora's comps, and then the image contents are no longer yours to
+# predict.
+#
+# A package in remove that is not installed is skipped, it never fails a build.
+
+[kde]
+groups = [
+  "core", "base-graphical", "standard", "fonts", "multimedia", "printing",
+  "input-methods", "networkmanager-submodules", "hardware-support",
+  "desktop-accessibility", "guest-desktop-agents", "dial-up",
+  "kde-desktop",
+]
+remove = [
+  # applications belong in Flatpak, keep them out of the image
+  "firefox",
+  # not used on a single-seat desktop: remote desktop, cloud drives,
+  # the mail/calendar backends, Samba usershares
+  "krfb", "krdp", "kio-gdrive",
+  "kaccounts-integration-qt6", "kaccounts-providers",
+  "akonadi-server", "akonadi-server-mysql",
+  "samba-usershares",
+  # documentation, welcome screen, help centre
+  "khelpcenter", "plasma-welcome", "plasma-desktop-doc",
+]
+
+[gnome]
+groups = [
+  "core", "base-graphical", "standard", "fonts", "multimedia", "printing",
+  "input-methods", "networkmanager-submodules", "hardware-support",
+  "desktop-accessibility", "guest-desktop-agents", "dial-up",
+  "gnome-desktop",
+]
+remove = ["firefox", "yelp", "gnome-tour"]
+
+[sway]
+groups = [
+  "core", "base-graphical", "standard", "fonts", "multimedia", "printing",
+  "networkmanager-submodules", "hardware-support",
+  "guest-desktop-agents", "dial-up",
+  "swaywm",
+]
+remove = ["firefox"]

@@ -1,0 +1,19 @@
+# Assembly sheet: one machine = one driver + one desktop + the files in overlay/.
+#
+# The base is not listed here. It is always
+# quay.io/fedora/fedora-bootc:rawhide, fixed in build.sh, because a rolling
+# Fedora has no release to choose. Override BASE only to pin one compose.
+#
+# Driver and desktop names must exist in catalog/, otherwise resolve.py fails
+# before podman is ever called.
+#
+# To add a second machine, copy a [machines.*] block and change driver/desktop.
+
+[default]
+machine = "main"
+
+[machines.main]
+image   = "fedora-atomic"      # pushed to ghcr.io/<owner>/fedora-atomic
+driver  = "nvidia-580"         # see catalog/drivers.toml
+desktop = "kde"                # see catalog/desktops.toml
+cuda    = false                # true pulls ~350 MB more cuda-libs

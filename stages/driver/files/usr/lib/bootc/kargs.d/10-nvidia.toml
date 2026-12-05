@@ -1,0 +1,6 @@
+# Kernel arguments declared to bootc: applied at install time and kept across
+# upgrades, no grubby needed after the fact.
+#   nvidia-drm.modeset=1                     KMS through the nvidia driver, required for Wayland
+#   nvidia-drm.fbdev=1                       KDE needs fbdev on nvidia, otherwise black screen / flicker
+#   NVreg_PreserveVideoMemoryAllocations=1   keeps video memory across suspend and resume
+kargs = ["nvidia-drm.modeset=1", "nvidia-drm.fbdev=1", "nvidia.NVreg_PreserveVideoMemoryAllocations=1"]

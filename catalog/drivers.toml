@@ -1,0 +1,30 @@
+# Driver shelf: one entry per GPU driver branch that works on Fedora.
+#
+# kind = "nvidia" goes through the driver stage (akmods compiles the module).
+# kind = "none" means the kernel already has what this GPU needs: amdgpu, i915
+# and Mesa all come in with the desktop groups, so nothing extra is installed.
+#
+# Adding a driver branch means adding one entry here. build.sh only looks at
+# kind; every branch difference lives in this file.
+
+[none]
+kind = "none"
+label = "None (AMD / Intel use in-kernel amdgpu / i915 + Mesa)"
+
+[nvidia-580]
+kind = "nvidia"
+label = "NVIDIA 580 (Maxwell / Pascal / Volta, closed kernel module)"
+akmod = "akmod-nvidia-580xx"
+packages = ["xorg-x11-drv-nvidia-580xx"]
+cuda_package = "xorg-x11-drv-nvidia-580xx-cuda"
+firmware = "drop"          # these cards cannot read GSP firmware: drop it
+require_closed = true      # an open build here means the card would not boot
+
+[nvidia-620]
+kind = "nvidia"
+label = "NVIDIA 620 (Turing and newer, open or closed module)"
+akmod = "akmod-nvidia"
+packages = ["xorg-x11-drv-nvidia"]
+cuda_package = "xorg-x11-drv-nvidia-cuda"
+firmware = "keep"          # Turing and newer need the GSP firmware
+require_closed = false
