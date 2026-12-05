@@ -15,14 +15,7 @@ groups = [
   "desktop-accessibility", "guest-desktop-agents", "dial-up",
   "kde-desktop",
 ]
-remove = [
-  "firefox",
-  "krfb", "krdp", "kio-gdrive",
-  "kaccounts-integration-qt6", "kaccounts-providers",
-  "akonadi-server", "akonadi-server-mysql",
-  "samba-usershares",
-  "khelpcenter", "plasma-welcome", "plasma-desktop-doc",
-]
+remove = []
 
 [gnome]
 groups = [
@@ -31,11 +24,7 @@ groups = [
   "desktop-accessibility", "guest-desktop-agents", "dial-up",
   "gnome-desktop",
 ]
-remove = [
-  "firefox",
-  "yelp",
-  "gnome-tour",
-]
+remove = []
 
 [sway]
 groups = [
@@ -44,9 +33,7 @@ groups = [
   "guest-desktop-agents", "dial-up",
   "swaywm",
 ]
-remove = [
-  "firefox",
-]
+remove = []
 
 [budgie]
 groups = [
@@ -58,9 +45,7 @@ groups = [
 packages = [
   "budgie-desktop",
 ]
-remove = [
-  "firefox",
-]
+remove = []
 
 [cosmic]
 groups = [
@@ -72,6 +57,4 @@ groups = [
 packages = [
   "cosmic-session",
 ]
-remove = [
-  "firefox",
-]
+remove = []
