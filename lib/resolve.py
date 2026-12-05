@@ -53,11 +53,19 @@ def valid_image_reference(value):
     )
 
 
+def valid_string_list(value):
+    return (
+        isinstance(value, list)
+        and all(isinstance(item, str) and item for item in value)
+    )
+
+
 def check(system, architectures, drivers, desktops):
     """Validate every configured machine."""
 
     problems = []
     lines = []
+    image_names = {}
 
     machines = system.get("machines", {})
 
@@ -70,7 +78,10 @@ def check(system, architectures, drivers, desktops):
 
     default_machine = default.get("machine")
 
-    if default_machine not in machines:
+    if (
+        not isinstance(default_machine, str)
+        or default_machine not in machines
+    ):
         problems.append(
             f"default machine {default_machine!r} does not exist"
         )
@@ -90,6 +101,15 @@ def check(system, architectures, drivers, desktops):
             problems.append(
                 f"{name}: image must be a lowercase container image name"
             )
+        else:
+            previous = image_names.get(image)
+            if previous is not None:
+                problems.append(
+                    f"{name}: image {image!r} is already used "
+                    f"by machine {previous!r}"
+                )
+            else:
+                image_names[image] = name
 
         base = machine.get("base", DEFAULT_BASE)
         channel = machine.get("channel", DEFAULT_CHANNEL)
@@ -107,6 +127,11 @@ def check(system, architectures, drivers, desktops):
                 "numbers, dots, underscores or hyphens"
             )
 
+        cuda = machine.get("cuda", False)
+
+        if not isinstance(cuda, bool):
+            problems.append(f"{name}: cuda must be a boolean")
+
         arch_name = machine.get("architecture")
         arch = (
             architectures.get(arch_name)
@@ -119,13 +144,15 @@ def check(system, architectures, drivers, desktops):
                 f"{name}: architecture={arch_name!r} is not in "
                 "catalog/architectures.toml"
             )
-        elif not re.fullmatch(
-            r"linux/[a-z0-9_]+",
-            arch.get("container_platform", ""),
-        ):
-            problems.append(
-                f"{name}: invalid container_platform for {arch_name}"
-            )
+        else:
+            platform = arch.get("container_platform")
+
+            if not isinstance(platform, str) or not re.fullmatch(
+                r"linux/[a-z0-9_]+", platform
+            ):
+                problems.append(
+                    f"{name}: invalid container_platform for {arch_name}"
+                )
 
         driver_name = machine.get("driver")
         driver = (
@@ -139,6 +166,60 @@ def check(system, architectures, drivers, desktops):
                 f"{name}: driver={driver_name!r} is not in "
                 "catalog/drivers.toml"
             )
+        else:
+            driver_kind = driver.get("kind", "none")
+
+            if not isinstance(driver_kind, str) or driver_kind not in (
+                "none",
+                "nvidia",
+            ):
+                problems.append(
+                    f"{name}: unsupported driver kind {driver_kind!r}"
+                )
+
+            driver_packages = driver.get("packages", [])
+
+            if not valid_string_list(driver_packages):
+                problems.append(
+                    f"{name}: driver packages must be a list "
+                    "of non-empty strings"
+                )
+
+            firmware = driver.get("firmware", "keep")
+            if firmware not in ("keep", "drop"):
+                problems.append(
+                    f"{name}: driver firmware must be 'keep' or 'drop'"
+                )
+
+            require_closed = driver.get("require_closed", False)
+            if not isinstance(require_closed, bool):
+                problems.append(
+                    f"{name}: driver require_closed must be a boolean"
+                )
+
+            if driver_kind == "nvidia":
+                akmod = driver.get("akmod")
+
+                if not isinstance(akmod, str) or not akmod:
+                    problems.append(
+                        f"{name}: NVIDIA driver requires a valid akmod package"
+                    )
+
+            if cuda is True:
+                if driver_kind != "nvidia":
+                    problems.append(
+                        f"{name}: cuda only applies to an nvidia driver"
+                    )
+
+                cuda_package = driver.get("cuda_package")
+
+                if (
+                    not isinstance(cuda_package, str)
+                    or not cuda_package
+                ):
+                    problems.append(
+                        f"{name}: cuda requires a valid driver cuda_package"
+                    )
 
         desktop_name = machine.get("desktop")
         desktop = (
@@ -157,42 +238,27 @@ def check(system, architectures, drivers, desktops):
             packages = desktop.get("packages", [])
             remove = desktop.get("remove", [])
 
-            if not isinstance(groups, list):
+            if not valid_string_list(groups):
                 problems.append(
-                    f"{name}: desktop groups must be a list"
-                )
-            elif not all(
-                isinstance(item, str) and item for item in groups
-            ):
-                problems.append(
-                    f"{name}: desktop groups contain invalid entries"
+                    f"{name}: desktop groups must be a list "
+                    "of non-empty strings"
                 )
 
-            if not isinstance(packages, list):
+            if not valid_string_list(packages):
                 problems.append(
-                    f"{name}: desktop packages must be a list"
-                )
-            elif not all(
-                isinstance(item, str) and item for item in packages
-            ):
-                problems.append(
-                    f"{name}: desktop packages contain invalid entries"
+                    f"{name}: desktop packages must be a list "
+                    "of non-empty strings"
                 )
 
-            if not isinstance(remove, list):
+            if not valid_string_list(remove):
                 problems.append(
-                    f"{name}: desktop remove must be a list"
-                )
-            elif not all(
-                isinstance(item, str) and item for item in remove
-            ):
-                problems.append(
-                    f"{name}: desktop remove contains invalid entries"
+                    f"{name}: desktop remove must be a list "
+                    "of non-empty strings"
                 )
 
             if (
-                isinstance(groups, list)
-                and isinstance(packages, list)
+                valid_string_list(groups)
+                and valid_string_list(packages)
                 and not groups
                 and not packages
             ):
@@ -208,9 +274,13 @@ def check(system, architectures, drivers, desktops):
         ):
             groups = desktop.get("groups", [])
             packages = desktop.get("packages", [])
-            extra = " +cuda" if machine.get("cuda") else ""
 
-            if isinstance(groups, list) and isinstance(packages, list):
+            extra = " +cuda" if cuda is True else ""
+
+            if (
+                valid_string_list(groups)
+                and valid_string_list(packages)
+            ):
                 lines.append(
                     f"{name}: {arch_name} "
                     f"{arch['container_platform']} | "
@@ -269,12 +339,12 @@ def main():
     if not isinstance(default, dict):
         default = {}
 
-    machine_name = (
-        args.machine
-        or default.get("machine")
-    )
+    machine_name = args.machine or default.get("machine")
 
-    if machine_name not in system["machines"]:
+    if (
+        not isinstance(machine_name, str)
+        or machine_name not in system["machines"]
+    ):
         fail(
             f"machine {machine_name!r} does not exist "
             f"(have: {', '.join(system['machines'])})"
@@ -297,13 +367,14 @@ def main():
         fail(f"invalid registry owner: {owner!r}")
 
     kind = driver.get("kind", "none")
+    cuda = machine.get("cuda", False)
 
-    if machine.get("cuda") and kind != "nvidia":
+    if cuda and kind != "nvidia":
         fail(f"{machine_name}: cuda only applies to an nvidia driver")
 
     driver_packages = list(driver.get("packages", []))
 
-    if machine.get("cuda") and driver.get("cuda_package"):
+    if cuda:
         driver_packages.append(driver["cuda_package"])
 
     values = {
