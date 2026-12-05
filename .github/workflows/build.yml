@@ -1,3 +1,4 @@
+
 name: build
 
 on:
@@ -22,6 +23,10 @@ on:
         default: all
       push:
         description: "Push the result to ghcr.io"
+        type: boolean
+        default: false
+      chunkah:
+        description: "Rechunk the final image with Chunkah"
         type: boolean
         default: false
 
@@ -53,10 +58,12 @@ jobs:
             echo "machine=${{ inputs.machine }}" >> "$GITHUB_OUTPUT"
             echo "stop=${{ inputs.stop_after }}" >> "$GITHUB_OUTPUT"
             echo "push=${{ inputs.push }}" >> "$GITHUB_OUTPUT"
+            echo "chunkah=${{ inputs.chunkah }}" >> "$GITHUB_OUTPUT"
           else
             echo "machine=modern" >> "$GITHUB_OUTPUT"
             echo "stop=all" >> "$GITHUB_OUTPUT"
             echo "push=false" >> "$GITHUB_OUTPUT"
+            echo "chunkah=false" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Free disk space
@@ -121,6 +128,7 @@ jobs:
           MACHINE: ${{ steps.opts.outputs.machine }}
           STOP: ${{ steps.opts.outputs.stop }}
           PUSH: ${{ steps.opts.outputs.push }}
+          CHUNKAH: ${{ steps.opts.outputs.chunkah }}
         run: |
           set -euo pipefail
 
@@ -133,6 +141,10 @@ jobs:
 
           if [ "$PUSH" = "true" ]; then
             args+=(--push)
+          fi
+
+          if [ "$CHUNKAH" = "true" ]; then
+            args+=(--chunkah)
           fi
 
           bash build.sh "${args[@]}" 2>&1 | tee build.log
