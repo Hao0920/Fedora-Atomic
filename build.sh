@@ -1,324 +1,142 @@
-#!/usr/bin/env bash
-set -euo pipefail
-
-cd "$(dirname "$0")"
-
-usage() {
-  cat <<'EOF'
-Usage: bash build.sh [options]
-
-  --machine NAME       machine block from system.toml
-  --tag TAG            image tag (default: UTC+8 date + short git sha)
-  --owner NAME         registry owner
-  --push               push TAG and move the configured channel tag
-  --dry-run            print the resolved assembly and exit
-  --stop-after STAGE   base | driver | desktop
-  --chunkah            split the final image into rpm-level layers
-
-Environment:
-  BASE                 override the configured base image
-EOF
-}
-
-BASE_OVERRIDE="${BASE:-}"
-
-MACHINE=""
-TAG=""
-OWNER=""
-PUSH=0
-DRY=0
-STOP_AFTER=""
-CHUNKAH=0
-
-while [ $# -gt 0 ]; do
-  case "$1" in
-    --machine)
-      MACHINE="${2:?--machine needs a value}"
-      shift 2
-      ;;
-    --tag)
-      TAG="${2:?--tag needs a value}"
-      shift 2
-      ;;
-    --owner)
-      OWNER="${2:?--owner needs a value}"
-      shift 2
-      ;;
-    --stop-after)
-      STOP_AFTER="${2:?--stop-after needs a value}"
-      shift 2
-      ;;
-    --push)
-      PUSH=1
-      shift
-      ;;
-    --dry-run)
-      DRY=1
-      shift
-      ;;
-    --chunkah)
-      CHUNKAH=1
-      shift
-      ;;
-    -h|--help)
-      usage
-      exit 0
-      ;;
-    *)
-      echo "unknown option: $1" >&2
-      exit 2
-      ;;
-  esac
-done
-
-case "${STOP_AFTER:-all}" in
-  all|base|driver|desktop) ;;
-  *)
-    echo "--stop-after accepts base, driver or desktop" >&2
-    exit 2
-    ;;
-esac
-
-# ---- Resolve configuration -------------------------------------------------
-
-RESOLVE_ARGS=()
-
-[ -n "$MACHINE" ] && RESOLVE_ARGS+=(--machine "$MACHINE")
-[ -n "$OWNER" ] && RESOLVE_ARGS+=(--owner "$OWNER")
-
-RESOLVED_FILE="$(mktemp)"
-trap 'rm -f "$RESOLVED_FILE"' EXIT
-
-if ! python3 lib/resolve.py \
-  "${RESOLVE_ARGS[@]}" \
-  --format nul > "$RESOLVED_FILE"; then
-  exit 1
-fi
-
-while IFS= read -r -d '' key &&
-      IFS= read -r -d '' value; do
-  case "$key" in
-    MACHINE|OWNER|IMAGE|BASE|CHANNEL|ARCHITECTURE|CONTAINER_PLATFORM|FEDORA_ARCH|DESKTOP|DESKTOP_GROUPS|DESKTOP_PACKAGES|DESKTOP_REMOVE|DRIVER|DRIVER_KIND|DRIVER_AKMOD|DRIVER_PKGS|DRIVER_FIRMWARE|DRIVER_CLOSED)
-      ;;
-    *)
-      echo "unexpected resolver key: $key" >&2
-      exit 1
-      ;;
-  esac
-
-  printf -v "$key" '%s' "$value"
-done < "$RESOLVED_FILE"
-
-rm -f "$RESOLVED_FILE"
-trap - EXIT
-
-if [ -n "$BASE_OVERRIDE" ]; then
-  BASE="$BASE_OVERRIDE"
-fi
-
-: "${BASE:?resolver did not provide BASE}"
-: "${CHANNEL:?resolver did not provide CHANNEL}"
-
-# Match the RPM Fusion repository to the selected Fedora base.
-if [[ "$BASE" == *rawhide* ]]; then
-  RPMFUSION_RELEASE="rawhide"
-elif [[ "$BASE" =~ fedora-bootc-([0-9]+)- ]]; then
-  RPMFUSION_RELEASE="${BASH_REMATCH[1]}"
-else
-  echo "cannot determine RPM Fusion release from base: $BASE" >&2
-  echo "use a Fedora Rawhide base or a fedora-bootc-NN base" >&2
-  exit 1
-fi
-
-REGISTRY="ghcr.io/$OWNER"
-
-[ -n "$TAG" ] || TAG="$(
-  TZ=Asia/Shanghai date +%Y%m%d
-)-$(
-  git rev-parse --short HEAD 2>/dev/null || echo dev
-)"
-
-if [ -z "$DESKTOP_GROUPS" ] && [ -z "$DESKTOP_PACKAGES" ]; then
-  echo "desktop has neither groups nor packages" >&2
-  exit 1
-fi
-
-OVERLAY_FILES="$(
-  find overlay -mindepth 1 ! -name 'README.md' 2>/dev/null |
-    head -1 || true
-)"
-
-echo "machine          $MACHINE"
-echo "architecture     $ARCHITECTURE"
-echo "platform         $CONTAINER_PLATFORM"
-echo "image            $IMAGE:$TAG"
-echo "channel          $IMAGE:$CHANNEL"
-echo "base             $BASE"
-echo "RPM Fusion       Fedora $RPMFUSION_RELEASE"
-echo "driver           $DRIVER (kind=$DRIVER_KIND)"
-echo "desktop          $DESKTOP"
-echo "groups           ${DESKTOP_GROUPS:-(none)}"
-echo "packages         ${DESKTOP_PACKAGES:-(none)}"
-echo "remove           ${DESKTOP_REMOVE:-(none)}"
-echo "own files        ${OVERLAY_FILES:-(none)}"
-echo "chunkah          $CHUNKAH"
-echo "push             $PUSH"
-
-if [ "$DRY" = 1 ]; then
-  exit 0
-fi
-
-command -v podman >/dev/null || {
-  echo "podman not found" >&2
-  exit 1
-}
-
-retry() {
-  local n="$1"
-  local i
-
-  shift
-
-  for i in $(seq 1 "$n"); do
-    "$@" && return 0
-
-    if [ "$i" -lt "$n" ]; then
-      sleep $((i * 15))
-    fi
-  done
-
-  return 1
-}
-
-stop_here() {
-  if [ "${STOP_AFTER:-all}" = "$1" ]; then
-    echo "stopped after $1: $CUR"
-    exit 0
-  fi
-}
-
-# ---- 1. Base ----------------------------------------------------------------
-
-retry 3 podman pull \
-  --platform "$CONTAINER_PLATFORM" \
-  "$BASE" >/dev/null
-
-CUR="$REGISTRY/base:$TAG"
-
-podman build \
-  --platform "$CONTAINER_PLATFORM" \
-  --build-arg "BASE=$BASE" \
-  -t "$CUR" \
-  -f stages/base.Containerfile .
-
-stop_here base
-
-# ---- 2. Driver --------------------------------------------------------------
-
-if [ "$DRIVER_KIND" = "nvidia" ]; then
-  NEXT="$REGISTRY/driver-$DRIVER:$TAG"
-
-  podman build \
-    --platform "$CONTAINER_PLATFORM" \
-    --build-arg "BASE=$CUR" \
-    --build-arg "RPMFUSION_RELEASE=$RPMFUSION_RELEASE" \
-    --build-arg "AKMOD_PKG=$DRIVER_AKMOD" \
-    --build-arg "DRIVER_PKGS=$DRIVER_PKGS" \
-    --build-arg "FIRMWARE=$DRIVER_FIRMWARE" \
-    --build-arg "REQUIRE_CLOSED=$DRIVER_CLOSED" \
-    -t "$NEXT" \
-    -f stages/driver.Containerfile .
-
-  CUR="$NEXT"
-fi
-
-stop_here driver
-
-# ---- 3. Desktop -------------------------------------------------------------
-
-NEXT="$IMAGE:raw-$TAG"
-
-podman build \
-  --platform "$CONTAINER_PLATFORM" \
-  --build-arg "BASE=$CUR" \
-  --build-arg "GROUPS=$DESKTOP_GROUPS" \
-  --build-arg "PACKAGES=$DESKTOP_PACKAGES" \
-  --build-arg "REMOVE=$DESKTOP_REMOVE" \
-  -t "$NEXT" \
-  -f stages/desktop.Containerfile .
-
-CUR="$NEXT"
-
-stop_here desktop
-
-# ---- 4. Overlay -------------------------------------------------------------
-
-if [ -n "$OVERLAY_FILES" ]; then
-  NEXT="$REGISTRY/overlay:$TAG"
-
-  podman build \
-    --platform "$CONTAINER_PLATFORM" \
-    --build-arg "BASE=$CUR" \
-    -t "$NEXT" \
-    -f stages/overlay.Containerfile .
-
-  CUR="$NEXT"
-fi
-
-# ---- 5. Chunkah (optional) --------------------------------------------------
-
-FINAL="$CUR"
-
-if [ "$CHUNKAH" = 1 ]; then
-  CFG="$(mktemp)"
-  OUT="$(mktemp -d "$PWD/.chunkah.XXXXXX")"
-
-  cleanup_chunkah() {
-    rm -rf "$OUT"
-    rm -f "$CFG"
-  }
-
-  trap cleanup_chunkah EXIT
-
-  podman inspect "$CUR" > "$CFG"
-
-  podman run --rm \
-    --platform "$CONTAINER_PLATFORM" \
-    --mount=type=image,src="$CUR",target=/chunkah \
-    -v "$CFG:/chunkah-config.json:ro" \
-    -v "$OUT:/run/out" \
-    quay.io/coreos/chunkah@sha256:71e593421c5de7dcc7c8c5c50e98d3bac572055a76f399f61a491d123c20a523 \
-    build --verbose --compressed --compression-level 9 --max-layers 384 \
-    --prune /sysroot/ \
-    --label ostree.commit- --label ostree.final-diffid- --label ostree.bootable- \
-    --label ostree.linux- --label rpmostree.inputhash- \
-    --annotation "org.opencontainers.image.version=$TAG" \
-    --config /chunkah-config.json \
-    --output oci:/run/out/chunked
-
-  podman rmi "$CUR" || true
-
-  FINAL="$(podman pull "oci:$OUT/chunked")"
-
-  cleanup_chunkah
-  trap - EXIT
-fi
-
-# ---- 6. Final tags ----------------------------------------------------------
-
-podman tag "$FINAL" "$IMAGE:$TAG"
-podman tag "$FINAL" "$IMAGE:$CHANNEL"
-
-if [ "$PUSH" = 0 ]; then
-  echo "built: $IMAGE:$TAG (not pushed)"
-  echo "channel tag: $IMAGE:$CHANNEL (not pushed)"
-  exit 0
-fi
-
-# ---- 7. Push ----------------------------------------------------------------
-
-retry 3 podman push "$IMAGE:$TAG"
-retry 3 podman push "$IMAGE:$CHANNEL"
-
-echo "pushed: $IMAGE:$TAG"
-echo "pushed: $IMAGE:$CHANNEL"
+
+name: build
+
+on:
+  workflow_dispatch:
+    inputs:
+      stop_after:
+        description: "Stop after this stage (all = finish the image)"
+        type: choice
+        options:
+          - all
+          - base
+          - driver
+          - desktop
+        default: all
+      push:
+        description: "Push the result to ghcr.io"
+        type: boolean
+        default: false
+  schedule:
+    - cron: "17 19 * * *"
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: build
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Resolve run options
+        id: opts
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "stop=${{ inputs.stop_after }}" >> "$GITHUB_OUTPUT"
+            echo "push=${{ inputs.push }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "stop=all" >> "$GITHUB_OUTPUT"
+            echo "push=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Free disk space
+        run: |
+          avail() {
+            df -BG --output=avail / | tail -1 | tr -dc '0-9'
+          }
+
+          echo "free before: $(avail) GB"
+
+          if [ "$(avail)" -lt 30 ]; then
+            echo "under 30 GB, dropping preinstalled SDKs"
+            sudo rm -rf \
+              /usr/share/dotnet \
+              /usr/local/lib/android \
+              /opt/ghc \
+              /opt/hostedtoolcache/CodeQL \
+              /usr/local/share/boost || true
+          fi
+
+          if [ "$(avail)" -lt 20 ]; then
+            echo "still under 20 GB, purging toolchains"
+            sudo apt-get -qq purge -y \
+              '^llvm-.*' \
+              '^temurin-.*' \
+              '^mongodb-.*' \
+              '^mysql-.*' || true
+            sudo apt-get -qq autoremove -y || true
+          fi
+
+          echo "free after: $(avail) GB"
+
+      - name: Install podman
+        run: |
+          sudo apt-get -qq update
+          sudo apt-get -qq install -y \
+            podman \
+            uidmap \
+            slirp4netns \
+            fuse-overlayfs
+          podman --version
+
+      - name: Log in to ghcr.io
+        if: steps.opts.outputs.push == 'true'
+        run: |
+          echo "${{ github.token }}" |
+            podman login ghcr.io \
+              -u "${{ github.actor }}" \
+              --password-stdin
+
+      - name: Validate configuration
+        env:
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          python3 lib/resolve.py --check
+          bash build.sh --owner "$OWNER" --dry-run
+
+      - name: Assemble
+        env:
+          OWNER: ${{ github.repository_owner }}
+          STOP: ${{ steps.opts.outputs.stop }}
+          PUSH: ${{ steps.opts.outputs.push }}
+        run: |
+          set -euo pipefail
+          set -o pipefail
+
+          args=(--owner "$OWNER")
+
+          if [ "$STOP" != "all" ]; then
+            args+=(--stop-after "$STOP")
+          fi
+
+          if [ "$PUSH" = "true" ]; then
+            args+=(--push)
+          fi
+
+          bash build.sh "${args[@]}" 2>&1 | tee build.log
+
+      - name: Keep build logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log-${{ github.run_id }}
+          path: build.log
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Show built images
+        if: always()
+        run: |
+          podman images \
+            --format '{{.Repository}}:{{.Tag}} {{.Size}}' |
+            head -20
