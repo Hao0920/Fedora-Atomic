@@ -1,19 +1,5 @@
-
 #!/usr/bin/env bash
 set -euo pipefail
-
-# Fedora Bootc Atomic image assembler.
-#
-# Examples:
-#   bash build.sh
-#   bash build.sh --machine main --dry-run
-#   bash build.sh --machine main --tag 20261206
-#   bash build.sh --stop-after driver
-#   bash build.sh --chunkah
-#   bash build.sh --push
-#
-# Environment:
-#   BASE                 override the configured base image
 
 cd "$(dirname "$0")"
 
@@ -126,13 +112,23 @@ done < "$RESOLVED_FILE"
 rm -f "$RESOLVED_FILE"
 trap - EXIT
 
-# Environment override takes precedence over system.toml.
 if [ -n "$BASE_OVERRIDE" ]; then
   BASE="$BASE_OVERRIDE"
 fi
 
 : "${BASE:?resolver did not provide BASE}"
 : "${CHANNEL:?resolver did not provide CHANNEL}"
+
+# Match the RPM Fusion repository to the selected Fedora base.
+if [[ "$BASE" == *rawhide* ]]; then
+  RPMFUSION_RELEASE="rawhide"
+elif [[ "$BASE" =~ fedora-bootc-([0-9]+)- ]]; then
+  RPMFUSION_RELEASE="${BASH_REMATCH[1]}"
+else
+  echo "cannot determine RPM Fusion release from base: $BASE" >&2
+  echo "use a Fedora Rawhide base or a fedora-bootc-NN base" >&2
+  exit 1
+fi
 
 REGISTRY="ghcr.io/$OWNER"
 
@@ -142,7 +138,6 @@ REGISTRY="ghcr.io/$OWNER"
   git rev-parse --short HEAD 2>/dev/null || echo dev
 )"
 
-# A desktop may use comps groups, packages, or both.
 if [ -z "$DESKTOP_GROUPS" ] && [ -z "$DESKTOP_PACKAGES" ]; then
   echo "desktop has neither groups nor packages" >&2
   exit 1
@@ -153,20 +148,21 @@ OVERLAY_FILES="$(
     head -1 || true
 )"
 
-echo "machine      $MACHINE"
-echo "architecture $ARCHITECTURE"
-echo "platform     $CONTAINER_PLATFORM"
-echo "image        $IMAGE:$TAG"
-echo "channel      $IMAGE:$CHANNEL"
-echo "base         $BASE"
-echo "driver       $DRIVER (kind=$DRIVER_KIND)"
-echo "desktop      $DESKTOP"
-echo "groups       ${DESKTOP_GROUPS:-(none)}"
-echo "packages     ${DESKTOP_PACKAGES:-(none)}"
-echo "remove       ${DESKTOP_REMOVE:-(none)}"
-echo "own files    ${OVERLAY_FILES:-(none)}"
-echo "chunkah      $CHUNKAH"
-echo "push         $PUSH"
+echo "machine          $MACHINE"
+echo "architecture     $ARCHITECTURE"
+echo "platform         $CONTAINER_PLATFORM"
+echo "image            $IMAGE:$TAG"
+echo "channel          $IMAGE:$CHANNEL"
+echo "base             $BASE"
+echo "RPM Fusion       Fedora $RPMFUSION_RELEASE"
+echo "driver           $DRIVER (kind=$DRIVER_KIND)"
+echo "desktop          $DESKTOP"
+echo "groups           ${DESKTOP_GROUPS:-(none)}"
+echo "packages         ${DESKTOP_PACKAGES:-(none)}"
+echo "remove           ${DESKTOP_REMOVE:-(none)}"
+echo "own files        ${OVERLAY_FILES:-(none)}"
+echo "chunkah          $CHUNKAH"
+echo "push             $PUSH"
 
 if [ "$DRY" = 1 ]; then
   exit 0
@@ -225,6 +221,7 @@ if [ "$DRIVER_KIND" = "nvidia" ]; then
   podman build \
     --platform "$CONTAINER_PLATFORM" \
     --build-arg "BASE=$CUR" \
+    --build-arg "RPMFUSION_RELEASE=$RPMFUSION_RELEASE" \
     --build-arg "AKMOD_PKG=$DRIVER_AKMOD" \
     --build-arg "DRIVER_PKGS=$DRIVER_PKGS" \
     --build-arg "FIRMWARE=$DRIVER_FIRMWARE" \
