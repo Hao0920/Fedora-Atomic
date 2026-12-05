@@ -1,16 +1,6 @@
+
 #!/usr/bin/env python3
-"""Turn the assembly sheet into shell variables.
-
-    eval "$(python3 lib/resolve.py)"
-    eval "$(python3 lib/resolve.py --machine main --owner someone)"
-
-Each shelf contributes one item: drivers from catalog/drivers.toml, desktops
-from catalog/desktops.toml. Your own files come from overlay/. The base image
-is not resolved here, it is fixed in build.sh.
-
---check validates every machine without touching podman, so a typo in the
-assembly sheet fails in seconds instead of forty minutes into a build.
-"""
+"""Resolve system.toml into validated build variables."""
 
 import argparse
 import os
@@ -24,109 +14,235 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 
 
-def load(rel):
-    with open(ROOT / rel, "rb") as f:
-        return tomllib.load(f)
-
-
-def git_owner():
-    """Owner from the origin remote, so a fork needs no edits."""
-    try:
-        url = subprocess.run(
-            ["git", "-C", str(ROOT), "remote", "get-url", "origin"],
-            capture_output=True, text=True, check=True,
-        ).stdout.strip()
-    except (subprocess.CalledProcessError, FileNotFoundError):
-        return None
-    m = re.search(r"[:/]([^/:]+)/([^/]+?)(?:\.git)?$", url)
-    return m.group(1) if m else None
-
-
 def fail(msg):
     print(f"assembly error: {msg}", file=sys.stderr)
     raise SystemExit(2)
 
 
-def check(system, drivers, desktops):
-    """Check every machine: driver and desktop must exist on the shelves."""
-    problems, lines = [], []
-    for name, m in system.get("machines", {}).items():
-        if not m.get("image"):
-            problems.append(f"{name}: missing image")
-        drv = drivers.get(m.get("driver"))
-        desk = desktops.get(m.get("desktop"))
-        if drv is None:
+def load(rel):
+    try:
+        with open(ROOT / rel, "rb") as f:
+            return tomllib.load(f)
+    except (OSError, tomllib.TOMLDecodeError) as exc:
+        fail(f"cannot load {rel}: {exc}")
+
+
+def git_owner():
+    try:
+        url = subprocess.run(
+            ["git", "-C", str(ROOT), "remote", "get-url", "origin"],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+    except (subprocess.CalledProcessError, FileNotFoundError):
+        return None
+
+    match = re.search(r"[:/]([^/:]+)/([^/]+?)(?:\.git)?$", url)
+    return match.group(1) if match else None
+
+
+def check(system, architectures, drivers, desktops):
+    """Validate every configured machine."""
+
+    problems = []
+    lines = []
+
+    machines = system.get("machines", {})
+
+    if not isinstance(machines, dict) or not machines:
+        fail("system.toml has no [machines.*] block")
+
+    default_machine = system.get("default", {}).get("machine")
+
+    if default_machine not in machines:
+        problems.append(
+            f"default machine {default_machine!r} does not exist"
+        )
+
+    for name, machine in machines.items():
+        if not isinstance(machine, dict):
             problems.append(
-                f"{name}: driver={m.get('driver')!r} is not in catalog/drivers.toml")
-        if desk is None:
+                f"{name}: machine configuration must be a table"
+            )
+            continue
+
+        image = machine.get("image", "")
+
+        if not isinstance(image, str) or not re.fullmatch(
+            r"[a-z0-9][a-z0-9._-]*", image
+        ):
             problems.append(
-                f"{name}: desktop={m.get('desktop')!r} is not in catalog/desktops.toml")
-        if drv is not None and desk is not None:
-            extra = " +cuda" if m.get("cuda") else ""
-            lines.append(f"{name}: {m['image']} = {m['desktop']} "
-                         f"{len(desk['groups'])} groups + {m['driver']}{extra}")
+                f"{name}: image must be a lowercase container image name"
+            )
+
+        arch_name = machine.get("architecture")
+        arch = architectures.get(arch_name) if isinstance(
+            arch_name, str
+        ) else None
+
+        if arch is None:
+            problems.append(
+                f"{name}: architecture={arch_name!r} is not in "
+                "catalog/architectures.toml"
+            )
+        elif not re.fullmatch(
+            r"linux/[a-z0-9_]+",
+            arch.get("container_platform", "")
+        ):
+            problems.append(
+                f"{name}: invalid container_platform for {arch_name}"
+            )
+
+        driver_name = machine.get("driver")
+        driver = drivers.get(driver_name) if isinstance(
+            driver_name, str
+        ) else None
+
+        if driver is None:
+            problems.append(
+                f"{name}: driver={driver_name!r} is not in "
+                "catalog/drivers.toml"
+            )
+
+        desktop_name = machine.get("desktop")
+        desktop = desktops.get(desktop_name) if isinstance(
+            desktop_name, str
+        ) else None
+
+        if desktop is None:
+            problems.append(
+                f"{name}: desktop={desktop_name!r} is not in "
+                "catalog/desktops.toml"
+            )
+        elif not isinstance(desktop.get("groups"), list) or not desktop["groups"]:
+            problems.append(
+                f"{name}: desktop {desktop_name!r} has no package groups"
+            )
+
+        if driver is not None and desktop is not None and arch is not None:
+            extra = " +cuda" if machine.get("cuda") else ""
+
+            lines.append(
+                f"{name}: {arch_name} {arch['container_platform']} | "
+                f"{image} = {desktop_name} "
+                f"{len(desktop['groups'])} groups + {driver_name}{extra}"
+            )
+
     if problems:
         fail("; ".join(problems))
+
     return lines
 
 
 def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--machine")
-    ap.add_argument("--owner")
-    ap.add_argument("--check", action="store_true")
-    args = ap.parse_args()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--machine")
+    parser.add_argument("--owner")
+    parser.add_argument("--check", action="store_true")
+    parser.add_argument(
+        "--format",
+        choices=("shell", "nul"),
+        default="shell",
+    )
+
+    args = parser.parse_args()
 
     system = load("system.toml")
+    architectures = load("catalog/architectures.toml")
     drivers = load("catalog/drivers.toml")
     desktops = load("catalog/desktops.toml")
 
-    if not system.get("machines"):
-        fail("system.toml has no [machines.*] block")
-
-    lines = check(system, drivers, desktops)
+    lines = check(
+        system,
+        architectures,
+        drivers,
+        desktops,
+    )
 
     if args.check:
-        print(f"OK: {len(lines)} machine(s), {len(drivers)} driver(s), "
-              f"{len(desktops)} desktop(s)")
+        print(
+            f"OK: {len(lines)} machine(s), "
+            f"{len(architectures)} architecture(s), "
+            f"{len(drivers)} driver(s), "
+            f"{len(desktops)} desktop(s)"
+        )
+
         for line in lines:
             print("  " + line)
+
         return
 
-    name = args.machine or system.get("default", {}).get("machine")
-    if name not in system["machines"]:
-        fail(f"machine {name!r} does not exist "
-             f"(have: {', '.join(system['machines'])})")
-    m = system["machines"][name]
-    drv = drivers[m["driver"]]
-    desk = desktops[m["desktop"]]
-    owner = (args.owner or os.environ.get("GITHUB_REPOSITORY_OWNER")
-             or git_owner() or "local").lower()
+    machine_name = (
+        args.machine
+        or system.get("default", {}).get("machine")
+    )
 
-    kind = drv.get("kind", "none")
-    if m.get("cuda") and kind != "nvidia":
-        fail(f"{name}: cuda only applies to an nvidia driver")
+    if machine_name not in system["machines"]:
+        fail(
+            f"machine {machine_name!r} does not exist "
+            f"(have: {', '.join(system['machines'])})"
+        )
 
-    pkgs = list(drv.get("packages", []))
-    if m.get("cuda") and drv.get("cuda_package"):
-        pkgs.append(drv["cuda_package"])
+    machine = system["machines"][machine_name]
 
-    out = {
-        "MACHINE": name,
+    architecture = architectures[machine["architecture"]]
+    driver = drivers[machine["driver"]]
+    desktop = desktops[machine["desktop"]]
+
+    owner = (
+        args.owner
+        or os.environ.get("GITHUB_REPOSITORY_OWNER")
+        or git_owner()
+        or "local"
+    ).lower()
+
+    if not re.fullmatch(r"[a-z0-9][a-z0-9._-]*", owner):
+        fail(f"invalid registry owner: {owner!r}")
+
+    kind = driver.get("kind", "none")
+
+    if machine.get("cuda") and kind != "nvidia":
+        fail(f"{machine_name}: cuda only applies to an nvidia driver")
+
+    packages = list(driver.get("packages", []))
+
+    if machine.get("cuda") and driver.get("cuda_package"):
+        packages.append(driver["cuda_package"])
+
+    values = {
+        "MACHINE": machine_name,
         "OWNER": owner,
-        "IMAGE": f"ghcr.io/{owner}/{m['image']}",
-        "DESKTOP": m["desktop"],
-        "DESKTOP_GROUPS": " ".join("@" + g for g in desk["groups"]),
-        "DESKTOP_REMOVE": " ".join(desk.get("remove", [])),
-        "DRIVER": m["driver"],
+        "IMAGE": f"ghcr.io/{owner}/{machine['image']}",
+        "ARCHITECTURE": machine["architecture"],
+        "CONTAINER_PLATFORM": architecture["container_platform"],
+        "FEDORA_ARCH": architecture.get("fedora_arch", ""),
+        "DESKTOP": machine["desktop"],
+        "DESKTOP_GROUPS": " ".join(
+            "@" + group for group in desktop["groups"]
+        ),
+        "DESKTOP_REMOVE": " ".join(
+            desktop.get("remove", [])
+        ),
+        "DRIVER": machine["driver"],
         "DRIVER_KIND": kind,
-        "DRIVER_AKMOD": drv.get("akmod", ""),
-        "DRIVER_PKGS": " ".join(pkgs),
-        "DRIVER_FIRMWARE": drv.get("firmware", "keep"),
-        "DRIVER_CLOSED": "1" if drv.get("require_closed") else "0",
+        "DRIVER_AKMOD": driver.get("akmod", ""),
+        "DRIVER_PKGS": " ".join(packages),
+        "DRIVER_FIRMWARE": driver.get("firmware", "keep"),
+        "DRIVER_CLOSED": (
+            "1" if driver.get("require_closed") else "0"
+        ),
     }
-    for k, v in out.items():
-        print(f"{k}={shlex.quote(v)}")
+
+    if args.format == "nul":
+        for key, value in values.items():
+            sys.stdout.buffer.write(
+                key.encode() + b"\0"
+                + str(value).encode() + b"\0"
+            )
+    else:
+        for key, value in values.items():
+            print(f"{key}={shlex.quote(str(value))}")
 
 
 if __name__ == "__main__":
