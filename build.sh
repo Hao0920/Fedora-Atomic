@@ -1,17 +1,17 @@
+
 #!/usr/bin/env bash
 set -euo pipefail
 
-# The single entry point: assemble base + driver + desktop + your own files
-# into one image, then optionally split it into rpm-level layers and push it.
+# Assemble base + driver + desktop + overlay into one image.
 #
-#   bash build.sh                        build the [default] machine, no push
+#   bash build.sh
 #   bash build.sh --machine main --tag 20261206 --push
-#   bash build.sh --dry-run              print the resolved assembly, touch nothing
-#   bash build.sh --stop-after driver    build base + driver, then stop
+#   bash build.sh --dry-run
+#   bash build.sh --stop-after driver
+#   bash build.sh --chunkah
 #
-# The base is rawhide on purpose. Swap it and this is no longer a rolling
-# Fedora. To pin one specific compose for a reproducible build:
-#   BASE=quay.io/fedora/fedora-bootc@sha256:... bash build.sh
+# Override the base image:
+#   BASE=quay.io/fedora/fedora-bootc:rawhide bash build.sh
 
 cd "$(dirname "$0")"
 
@@ -19,18 +19,17 @@ usage() {
   cat <<'EOF'
 Usage: bash build.sh [options]
 
-  --machine NAME       machine block from system.toml (default: [default] machine)
+  --machine NAME       machine block from system.toml
   --tag TAG            image tag (default: UTC+8 date + short git sha)
-  --owner NAME         registry owner (default: GITHUB_REPOSITORY_OWNER, then
-                       git remote, then "local")
+  --owner NAME         registry owner (default: GITHUB_REPOSITORY_OWNER,
+                       then git remote, then "local")
   --push               push TAG and move the :rawhide channel tag
   --dry-run            print the resolved assembly and exit
-  --stop-after STAGE   base | driver | desktop  - stop after that stage
+  --stop-after STAGE   base | driver | desktop
   --chunkah            split the final image into rpm-level layers
-                       (needs podman 4.4+ and a spare ~20 GB)
 
 Environment:
-  BASE                 override the base image (default: the rawhide bootc image)
+  BASE                 override the base image
 EOF
 }
 
@@ -46,40 +45,112 @@ CHUNKAH=0
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    --machine)    MACHINE="${2:?--machine needs a value}"; shift 2 ;;
-    --tag)        TAG="${2:?--tag needs a value}"; shift 2 ;;
-    --owner)      OWNER="${2:?--owner needs a value}"; shift 2 ;;
-    --stop-after) STOP_AFTER="${2:?--stop-after needs a value}"; shift 2 ;;
-    --push)       PUSH=1; shift ;;
-    --dry-run)    DRY=1; shift ;;
-    --chunkah)    CHUNKAH=1; shift ;;
-    -h|--help)    usage; exit 0 ;;
-    *) echo "unknown option: $1" >&2; exit 2 ;;
+    --machine)
+      MACHINE="${2:?--machine needs a value}"
+      shift 2
+      ;;
+    --tag)
+      TAG="${2:?--tag needs a value}"
+      shift 2
+      ;;
+    --owner)
+      OWNER="${2:?--owner needs a value}"
+      shift 2
+      ;;
+    --stop-after)
+      STOP_AFTER="${2:?--stop-after needs a value}"
+      shift 2
+      ;;
+    --push)
+      PUSH=1
+      shift
+      ;;
+    --dry-run)
+      DRY=1
+      shift
+      ;;
+    --chunkah)
+      CHUNKAH=1
+      shift
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      echo "unknown option: $1" >&2
+      exit 2
+      ;;
   esac
 done
 
 case "${STOP_AFTER:-all}" in
   all|base|driver|desktop) ;;
-  *) echo "--stop-after accepts base, driver or desktop" >&2; exit 2 ;;
+  *)
+    echo "--stop-after accepts base, driver or desktop" >&2
+    exit 2
+    ;;
 esac
 
-eval "$(python3 lib/resolve.py ${MACHINE:+--machine "$MACHINE"} ${OWNER:+--owner "$OWNER"})"
+# ---- Resolve configuration -------------------------------------------------
 
-[ -n "$TAG" ] || TAG="$(TZ=Asia/Shanghai date +%Y%m%d)-$(git rev-parse --short HEAD 2>/dev/null || echo dev)"
+RESOLVE_ARGS=()
 
-# GROUPS is a bash builtin (the caller's group IDs). Assigning to it is silently
-# ignored and reading it back gives "1234", so the group list always travels as
-# DESKTOP_GROUPS. This is the second guard, the one in resolve.py is the first.
+[ -n "$MACHINE" ] && RESOLVE_ARGS+=(--machine "$MACHINE")
+[ -n "$OWNER" ] && RESOLVE_ARGS+=(--owner "$OWNER")
+
+RESOLVED_FILE="$(mktemp)"
+trap 'rm -f "$RESOLVED_FILE"' EXIT
+
+if ! python3 lib/resolve.py \
+  "${RESOLVE_ARGS[@]}" \
+  --format nul > "$RESOLVED_FILE"; then
+  exit 1
+fi
+
+while IFS= read -r -d '' key &&
+      IFS= read -r -d '' value; do
+  case "$key" in
+    MACHINE|OWNER|IMAGE|ARCHITECTURE|CONTAINER_PLATFORM|FEDORA_ARCH|DESKTOP|DESKTOP_GROUPS|DESKTOP_REMOVE|DRIVER|DRIVER_KIND|DRIVER_AKMOD|DRIVER_PKGS|DRIVER_FIRMWARE|DRIVER_CLOSED)
+      ;;
+    *)
+      echo "unexpected resolver key: $key" >&2
+      exit 1
+      ;;
+  esac
+
+  printf -v "$key" '%s' "$value"
+done < "$RESOLVED_FILE"
+
+rm -f "$RESOLVED_FILE"
+trap - EXIT
+
+REGISTRY="ghcr.io/$OWNER"
+
+[ -n "$TAG" ] || TAG="$(
+  TZ=Asia/Shanghai date +%Y%m%d
+)-$(
+  git rev-parse --short HEAD 2>/dev/null || echo dev
+)"
+
+# GROUPS is a Bash builtin. Use DESKTOP_GROUPS instead.
 case "$DESKTOP_GROUPS" in
   *"@"*) ;;
-  *) echo "bad group list: $DESKTOP_GROUPS" >&2; exit 1 ;;
+  *)
+    echo "bad group list: $DESKTOP_GROUPS" >&2
+    exit 1
+    ;;
 esac
 
-# overlay/ counts as empty when it only holds documentation, so the layer is
-# skipped entirely instead of failing on COPY of an empty directory.
-OVERLAY_FILES="$(find overlay -mindepth 1 ! -name 'README.md' 2>/dev/null | head -1 || true)"
+# Skip overlay when it only contains documentation.
+OVERLAY_FILES="$(
+  find overlay -mindepth 1 ! -name 'README.md' 2>/dev/null |
+    head -1 || true
+)"
 
 echo "machine     $MACHINE"
+echo "architecture $ARCHITECTURE"
+echo "platform     $CONTAINER_PLATFORM"
 echo "image       $IMAGE:$TAG (channel :rawhide)"
 echo "base        $BASE"
 echo "driver      $DRIVER (kind=$DRIVER_KIND)"
@@ -89,17 +160,29 @@ echo "remove      ${DESKTOP_REMOVE:-(none)}"
 echo "own files   ${OVERLAY_FILES:-(none)}"
 echo "chunkah     $CHUNKAH"
 
-if [ "$DRY" = 1 ]; then exit 0; fi
+if [ "$DRY" = 1 ]; then
+  exit 0
+fi
 
-command -v podman >/dev/null || { echo "podman not found" >&2; exit 1; }
+command -v podman >/dev/null || {
+  echo "podman not found" >&2
+  exit 1
+}
 
 retry() {
-  local n="$1" i
+  local n="$1"
+  local i
+
   shift
+
   for i in $(seq 1 "$n"); do
     "$@" && return 0
-    [ "$i" -lt "$n" ] && sleep $((i * 15))
+
+    if [ "$i" -lt "$n" ]; then
+      sleep $((i * 15))
+    fi
   done
+
   return 1
 }
 
@@ -110,56 +193,92 @@ stop_here() {
   fi
 }
 
-# ---- 1. base ---------------------------------------------------------------
-# Always pull from upstream: the rawhide tag moves daily, the local copy is
-# almost certainly stale.
-retry 3 podman pull "$BASE" >/dev/null
-CUR="$OWNER/base:$TAG"
-podman build --build-arg "BASE=$BASE" -t "$CUR" -f stages/base.Containerfile .
+# ---- 1. Base ----------------------------------------------------------------
+
+# Always pull the upstream base image.
+retry 3 podman pull \
+  --platform "$CONTAINER_PLATFORM" \
+  "$BASE" >/dev/null
+
+CUR="$REGISTRY/base:$TAG"
+
+podman build \
+  --platform "$CONTAINER_PLATFORM" \
+  --build-arg "BASE=$BASE" \
+  -t "$CUR" \
+  -f stages/base.Containerfile .
+
 stop_here base
 
-# ---- 2. driver (skipped entirely when kind=none) ---------------------------
-if [ "$DRIVER_KIND" = nvidia ]; then
-  NEXT="$OWNER/driver-$DRIVER:$TAG"
+# ---- 2. Driver --------------------------------------------------------------
+
+if [ "$DRIVER_KIND" = "nvidia" ]; then
+  NEXT="$REGISTRY/driver-$DRIVER:$TAG"
+
   podman build \
+    --platform "$CONTAINER_PLATFORM" \
     --build-arg "BASE=$CUR" \
     --build-arg "AKMOD_PKG=$DRIVER_AKMOD" \
     --build-arg "DRIVER_PKGS=$DRIVER_PKGS" \
     --build-arg "FIRMWARE=$DRIVER_FIRMWARE" \
     --build-arg "REQUIRE_CLOSED=$DRIVER_CLOSED" \
-    -t "$NEXT" -f stages/driver.Containerfile .
+    -t "$NEXT" \
+    -f stages/driver.Containerfile .
+
   CUR="$NEXT"
 fi
+
 stop_here driver
 
-# ---- 3. desktop ------------------------------------------------------------
+# ---- 3. Desktop -------------------------------------------------------------
+
 NEXT="$IMAGE:raw-$TAG"
+
 podman build \
+  --platform "$CONTAINER_PLATFORM" \
   --build-arg "BASE=$CUR" \
   --build-arg "GROUPS=$DESKTOP_GROUPS" \
   --build-arg "REMOVE=$DESKTOP_REMOVE" \
-  -t "$NEXT" -f stages/desktop.Containerfile .
+  -t "$NEXT" \
+  -f stages/desktop.Containerfile .
+
 CUR="$NEXT"
+
 stop_here desktop
 
-# ---- 4. your own files -----------------------------------------------------
+# ---- 4. Overlay -------------------------------------------------------------
+
 if [ -n "$OVERLAY_FILES" ]; then
-  NEXT="$OWNER/overlay:$TAG"
-  podman build --build-arg "BASE=$CUR" -t "$NEXT" -f stages/overlay.Containerfile .
+  NEXT="$REGISTRY/overlay:$TAG"
+
+  podman build \
+    --platform "$CONTAINER_PLATFORM" \
+    --build-arg "BASE=$CUR" \
+    -t "$NEXT" \
+    -f stages/overlay.Containerfile .
+
   CUR="$NEXT"
 fi
 
-# ---- 5. chunkah (opt-in) ---------------------------------------------------
-# Split the final image into per-rpm layers so a daily update only downloads
-# the packages that actually changed. Only the final image is split: the
-# intermediate ones are plain podman images that nobody pulls.
+# ---- 5. Chunkah (optional) --------------------------------------------------
+
 FINAL="$CUR"
+
 if [ "$CHUNKAH" = 1 ]; then
   CFG="$(mktemp)"
   OUT="$(mktemp -d "$PWD/.chunkah.XXXXXX")"
+
+  cleanup_chunkah() {
+    rm -rf "$OUT"
+    rm -f "$CFG"
+  }
+
+  trap cleanup_chunkah EXIT
+
   podman inspect "$CUR" > "$CFG"
 
   podman run --rm \
+    --platform "$CONTAINER_PLATFORM" \
     --mount=type=image,src="$CUR",target=/chunkah \
     -v "$CFG:/chunkah-config.json:ro" \
     -v "$OUT:/run/out" \
@@ -173,9 +292,14 @@ if [ "$CHUNKAH" = 1 ]; then
     --output oci:/run/out/chunked
 
   podman rmi "$CUR" || true
+
   FINAL="$(podman pull "oci:$OUT/chunked")"
-  rm -rf "$OUT" "$CFG"
+
+  cleanup_chunkah
+  trap - EXIT
 fi
+
+# ---- 6. Final tags ----------------------------------------------------------
 
 podman tag "$FINAL" "$IMAGE:$TAG" "$IMAGE:rawhide"
 
@@ -184,5 +308,10 @@ if [ "$PUSH" = 0 ]; then
   exit 0
 fi
 
+# ---- 7. Push ----------------------------------------------------------------
+
 retry 3 podman push "$IMAGE:$TAG"
 retry 3 podman push "$IMAGE:rawhide"
+
+echo "pushed: $IMAGE:$TAG"
+echo "pushed: $IMAGE:rawhide"
