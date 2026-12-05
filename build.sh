@@ -297,12 +297,28 @@ if [ "$CHUNKAH" = 1 ]; then
     --config /chunkah-config.json \
     --output oci:/run/out/chunked
 
-  podman rmi "$CUR" || true
-
   FINAL="$(podman pull --quiet "oci:$OUT/chunked")"
+
+  BOOTC_LABEL="$(podman image inspect "$FINAL" \
+    --format '{{ index .Labels "containers.bootc" }}')"
+
+  if [ "$BOOTC_LABEL" != "1" ]; then
+    echo "Chunkah output is missing required containers.bootc=1 label" >&2
+    exit 1
+  fi
+
+  podman run --rm --entrypoint bootc "$FINAL" \
+    container lint \
+    --fatal-warnings \
+    --skip sysusers \
+    --skip var-tmpfiles \
+    --skip nonempty-run-tmp
+
+  podman rmi "$CUR" || true
 
   cleanup_chunkah
   trap - EXIT
+
 fi
 
 # ---- 6. Final tags ----------------------------------------------------------
