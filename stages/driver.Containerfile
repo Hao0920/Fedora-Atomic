@@ -17,19 +17,14 @@ COPY stages/driver/files/ /
 RUN install -d /usr/lib/modules-load.d && \
     printf '%s\n' nvidia_drm nvidia_uvm > /usr/lib/modules-load.d/nvidia.conf
 
-# RPM Fusion publishes no *-release-rawhide rpm (only 45/46/47), but the 45
-# package does ship RPM-GPG-KEY-rpmfusion-*-fedora-rawhide. So: install the 45
-# package purely to get those keys, drop the repo files it brings, and write
-# our own rawhide-only repos pointing at them.
-#
-# $releasever is not used: on a rawhide image it resolves to "rawhide" or to
-# "46" depending on the compose, so writing it out keeps this file stable
-# across Fedora version bumps.
+# RPM Fusion release packages require a fixed Fedora system-release version.
+# Rawhide may not provide that capability, so install the packages without
+# dependency checks and use only their Rawhide signing keys.
 RUN set -eux; \
-    fedora_ver="$(rpm -E %fedora)" \
-    dnf5 -y --setopt=install_weak_deps=False install \
+    fedora_ver="$(rpm -E %fedora)"; \
+    rpm -Uvh --nodeps \
       "https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-${fedora_ver}.noarch.rpm" \
-      "https://mirrors.rpmfusion.org/nonfree/fedora/rpmfusion-nonfree-release-${fedora_ver}.noarch.rpm"
+      "https://mirrors.rpmfusion.org/nonfree/fedora/rpmfusion-nonfree-release-${fedora_ver}.noarch.rpm"; \
     rm -f /usr/share/dnf5/repos.d/rpmfusion-*.repo /etc/yum.repos.d/rpmfusion-*.repo; \
     test -s /usr/share/pki/rpm-gpg/RPM-GPG-KEY-rpmfusion-free-fedora-rawhide; \
     test -s /usr/share/pki/rpm-gpg/RPM-GPG-KEY-rpmfusion-nonfree-fedora-rawhide; \
