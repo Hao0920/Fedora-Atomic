@@ -95,9 +95,14 @@ RUN set -eux; \
     echo "Rebuilding initramfs for kernel $kver"; \
     env DRACUT_NO_XATTR=1 dracut --force --verbose "$initramfs" "$kver"; \
     test -s "$initramfs"; \
+    # NVIDIA ships the satellites as nvidia-modeset.ko / nvidia-drm.ko /
+    # nvidia-uvm.ko, i.e. with a dash, while dracut and modprobe spell the
+    # driver name with an underscore. Accept either spelling here, otherwise
+    # the check rejects an initramfs that actually contains the module.
     for module in nvidia nvidia_modeset nvidia_drm nvidia_uvm; do \
-        if ! lsinitrd "$initramfs" | grep -Eq "/${module}\.ko(\.(xz|zst|gz))?$"; then \
-            echo "initramfs is missing NVIDIA module: $module" >&2; \
+        alt="$(printf '%s' "$module" | tr '_' '-')"; \
+        if ! lsinitrd "$initramfs" | grep -Eq "/(${module}|${alt})\.ko(\.(xz|zst|gz))?$"; then \
+            echo "initramfs is missing NVIDIA module: $module (tried $alt.ko too)" >&2; \
             exit 1; \
         fi; \
     done; \
