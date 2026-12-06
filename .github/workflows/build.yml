@@ -34,14 +34,14 @@ on:
           - driver
           - desktop
         default: all
-      mode:
-        description: "test = build only; push = push the raw image; publish = rechunk and push"
-        type: choice
-        options:
-          - test
-          - push
-          - publish
-        default: test
+      push:
+        description: "Push the image to ghcr.io"
+        type: boolean
+        default: false
+      chunkah:
+        description: "Rechunk the image before pushing (test layer splitting without push: tick only this)"
+        type: boolean
+        default: false
 
   schedule:
     - cron: "17 19 * * *"
@@ -71,9 +71,10 @@ jobs:
         env:
           DESKTOP: ${{ github.event_name == 'workflow_dispatch' && inputs.desktop || 'all' }}
           VARIANT: ${{ github.event_name == 'workflow_dispatch' && inputs.variant || 'all' }}
-          # 手动触发时完全听输入；定时任务没有 inputs，固定按 publish 跑（切层+推送）。
+          # 手动触发时完全听输入；定时任务没有 inputs，固定切层+推送。
           STOP: ${{ github.event_name == 'workflow_dispatch' && inputs.stop_after || 'all' }}
-          MODE: ${{ github.event_name == 'workflow_dispatch' && inputs.mode || 'publish' }}
+          PUSH: ${{ github.event_name != 'workflow_dispatch' || inputs.push }}
+          CHUNKAH: ${{ github.event_name != 'workflow_dispatch' || inputs.chunkah }}
         run: |
           set -euo pipefail
 
@@ -107,13 +108,19 @@ jobs:
           machines="[$(IFS=,; echo "${list[*]}")]"
 
           echo "machines=$machines" >> "$GITHUB_OUTPUT"
-          case "$MODE" in
-            test|push|publish) ;;
-            *) echo "MODE must be test, push or publish (got '$MODE')" >&2; exit 1 ;;
-          esac
+          case "$PUSH" in true|false) ;; *) echo "push must be true or false" >&2; exit 1 ;; esac
+          case "$CHUNKAH" in true|false) ;; *) echo "chunkah must be true or false" >&2; exit 1 ;; esac
+
+          if   [ "$PUSH" = false ] && [ "$CHUNKAH" = false ]; then intent="test (build only)";           elif [ "$PUSH" = true  ] && [ "$CHUNKAH" = false ]; then intent="full push, untiered layers";           elif [ "$PUSH" = false ] && [ "$CHUNKAH" = true  ]; then intent="chunk only: verify layer splitting, nothing pushed";           else intent="incremental push: rechunked layers"; fi
+          echo "intent: $intent"
+
+          if [ "$STOP" != "all" ] && { [ "$PUSH" = true ] || [ "$CHUNKAH" = true ]; }; then
+            echo "note: stop_after=$STOP exits before tagging, so push=$PUSH chunkah=$CHUNKAH have no effect here"
+          fi
 
           echo "stop=$STOP" >> "$GITHUB_OUTPUT"
-          echo "mode=$MODE" >> "$GITHUB_OUTPUT"
+          echo "push=$PUSH" >> "$GITHUB_OUTPUT"
+          echo "chunkah=$CHUNKAH" >> "$GITHUB_OUTPUT"
           echo "building: $machines"
 
   build:
@@ -172,7 +179,7 @@ jobs:
           podman --version
 
       - name: Log in to ghcr.io
-        if: needs.prepare.outputs.mode != 'test'
+        if: needs.prepare.outputs.push == 'true'
         run: |
           echo "${{ github.token }}" |
             podman login ghcr.io \
@@ -192,7 +199,8 @@ jobs:
           OWNER: ${{ github.repository_owner }}
           MACHINE: ${{ matrix.machine }}
           STOP: ${{ needs.prepare.outputs.stop }}
-          MODE: ${{ needs.prepare.outputs.mode }}
+          PUSH: ${{ needs.prepare.outputs.push }}
+          CHUNKAH: ${{ needs.prepare.outputs.chunkah }}
         run: |
           set -euo pipefail
 
@@ -203,15 +211,13 @@ jobs:
             args+=(--stop-after "$STOP")
           fi
 
-          case "$MODE" in
-            test) ;;
-            push) args+=(--push) ;;
-            publish)
-              args+=(--push)
-              args+=(--chunkah)
-              ;;
-            *) echo "unknown mode: $MODE" >&2; exit 1 ;;
-          esac
+          if [ "$PUSH" = true ]; then
+            args+=(--push)
+          fi
+
+          if [ "$CHUNKAH" = true ]; then
+            args+=(--chunkah)
+          fi
 
           bash build.sh "${args[@]}" 2>&1 | tee "build-$MACHINE.log"
 
