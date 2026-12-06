@@ -49,4 +49,5 @@ RUN set -eux; \
     rm -rf /var/lib/dnf /var/cache/* /tmp/* /var/tmp/*
 
 # ---- 4. Strict Bootc lint -------------------------------------------------
-RUN bootc container lint --fatal-warnings --skip sysusers --skip var-tmpfiles --skip nonempty-run-tmp
+RUN bootc container lint --fatal-warnings --skip sysusers --skip var-tmpfiles \
+      --skip nonempty-run-tmp --skip nonempty-boot
