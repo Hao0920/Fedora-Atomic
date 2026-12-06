@@ -1,9 +1,8 @@
-# stage 2/4: NVIDIA driver block.
+# stage 3/5: NVIDIA driver block.
 
 ARG BASE
 FROM ${BASE}
 
-ARG RPMFUSION_RELEASE=rawhide
 ARG AKMOD_PKG
 ARG DRIVER_PKGS
 ARG FIRMWARE=keep
@@ -23,55 +22,13 @@ RUN set -eux; \
       *) echo "unsupported FIRMWARE value: $FIRMWARE" >&2; exit 1 ;; \
     esac
 
-# Configure RPM Fusion repositories matching the Fedora base.
+# RPM Fusion is configured by stages/repos.Containerfile, which every machine
+# runs (a driver="none" image still wants the codecs). Verify it is here
+# instead of silently installing an NVIDIA driver without a repo behind it.
 RUN set -eux; \
-    case "$RPMFUSION_RELEASE" in \
-      rawhide) \
-        REPO_SUFFIX="rawhide" ;; \
-      [0-9]*) \
-        REPO_SUFFIX="$RPMFUSION_RELEASE" ;; \
-      *) \
-        echo "unsupported RPM Fusion release: $RPMFUSION_RELEASE" >&2; \
-        exit 1 ;; \
-    esac; \
-    command -v curl >/dev/null 2>&1 || dnf5 -y install curl-minimal; \
-    install -d -m 0755 /etc/yum.repos.d /usr/share/pki/rpm-gpg; \
-    rm -f /usr/share/dnf5/repos.d/rpmfusion-*.repo \
-          /etc/yum.repos.d/rpmfusion-*.repo; \
-    curl -fL --retry 3 --retry-all-errors \
-      https://download1.rpmfusion.org/free/fedora/RPM-GPG-KEY-rpmfusion-free-fedora-2020 \
-      -o /usr/share/pki/rpm-gpg/RPM-GPG-KEY-rpmfusion-free-fedora-2020; \
-    curl -fL --retry 3 --retry-all-errors \
-      https://download1.rpmfusion.org/nonfree/fedora/RPM-GPG-KEY-rpmfusion-nonfree-fedora-2020 \
-      -o /usr/share/pki/rpm-gpg/RPM-GPG-KEY-rpmfusion-nonfree-fedora-2020; \
-    grep -q 'BEGIN PGP PUBLIC KEY BLOCK' /usr/share/pki/rpm-gpg/RPM-GPG-KEY-rpmfusion-free-fedora-2020; \
-    grep -q 'BEGIN PGP PUBLIC KEY BLOCK' /usr/share/pki/rpm-gpg/RPM-GPG-KEY-rpmfusion-nonfree-fedora-2020; \
-    ln -sf RPM-GPG-KEY-rpmfusion-free-fedora-2020 \
-      /usr/share/pki/rpm-gpg/RPM-GPG-KEY-rpmfusion-free-fedora-latest; \
-    ln -sf RPM-GPG-KEY-rpmfusion-nonfree-fedora-2020 \
-      /usr/share/pki/rpm-gpg/RPM-GPG-KEY-rpmfusion-nonfree-fedora-latest; \
-    rpm --import /usr/share/pki/rpm-gpg/RPM-GPG-KEY-rpmfusion-free-fedora-2020; \
-    rpm --import /usr/share/pki/rpm-gpg/RPM-GPG-KEY-rpmfusion-nonfree-fedora-2020; \
-    printf '%s\n' \
-      "[rpmfusion-free-$REPO_SUFFIX]" \
-      "name=RPM Fusion for Fedora $REPO_SUFFIX - Free" \
-      "metalink=https://mirrors.rpmfusion.org/metalink?repo=free-fedora-$REPO_SUFFIX&arch=\$basearch" \
-      'enabled=1' \
-      'enabled_metadata=1' \
-      'type=rpm-md' \
-      'gpgcheck=1' \
-      'gpgkey=file:///usr/share/pki/rpm-gpg/RPM-GPG-KEY-rpmfusion-free-fedora-latest' \
-      '' \
-      "[rpmfusion-nonfree-$REPO_SUFFIX]" \
-      "name=RPM Fusion for Fedora $REPO_SUFFIX - Nonfree" \
-      "metalink=https://mirrors.rpmfusion.org/metalink?repo=nonfree-fedora-$REPO_SUFFIX&arch=\$basearch" \
-      'enabled=1' \
-      'enabled_metadata=1' \
-      'type=rpm-md' \
-      'gpgcheck=1' \
-      'gpgkey=file:///usr/share/pki/rpm-gpg/RPM-GPG-KEY-rpmfusion-nonfree-fedora-latest' \
-      > /etc/yum.repos.d/rpmfusion-fedora.repo; \
-    dnf5 -y makecache
+    test -f /etc/yum.repos.d/rpmfusion-fedora.repo; \
+    grep -q '^\[rpmfusion-free-' /etc/yum.repos.d/rpmfusion-fedora.repo; \
+    grep -q '^\[rpmfusion-nonfree-' /etc/yum.repos.d/rpmfusion-fedora.repo
 
 # Compile the NVIDIA kernel module for the kernel included in the base image.
 RUN set -eux; \
@@ -79,7 +36,6 @@ RUN set -eux; \
     kver="$(rpm -q kernel --qf '%{VERSION}-%{RELEASE}.%{ARCH}\n' | sort -V | tail -1)"; \
     test -n "$kver"; \
     echo "kernel: $kver"; \
-    echo "RPM Fusion release: $RPMFUSION_RELEASE"; \
     test -d "/usr/lib/modules/$kver"; \
     module_dir_count="$(find /usr/lib/modules -mindepth 1 -maxdepth 1 -type d | wc -l)"; \
     test "$module_dir_count" -eq 1; \

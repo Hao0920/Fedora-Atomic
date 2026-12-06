@@ -1,4 +1,4 @@
-# stage 1/4: the plain rawhide base.
+# stage 1/5: the plain rawhide base.
 #
 # Only adaptations that every image needs belong here. Desktop packages,
 # drivers and cleanup do not: this stage has to be usable directly as

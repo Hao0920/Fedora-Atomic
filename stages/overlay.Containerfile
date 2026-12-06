@@ -1,4 +1,4 @@
-# stage 4/4: your own files.
+# stage 5/5: your own files.
 #
 # Whatever sits in overlay/ is added to the image, path for path. This stage is
 # last, so it can overwrite a file from any earlier stage. Everything personal
