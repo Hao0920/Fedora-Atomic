@@ -60,7 +60,7 @@ def valid_string_list(value):
     )
 
 
-def check(system, architectures, drivers, desktops):
+def check(system, architectures, drivers, desktops, components):
     """Validate every configured machine."""
 
     problems = []
@@ -256,6 +256,35 @@ def check(system, architectures, drivers, desktops):
                     "of non-empty strings"
                 )
 
+            selected = desktop.get("components", [])
+
+            if not valid_string_list(selected):
+                problems.append(
+                    f"{name}: desktop components must be a list "
+                    "of non-empty strings"
+                )
+            else:
+                for component_name in selected:
+                    component = components.get(component_name)
+
+                    if not isinstance(component, dict):
+                        problems.append(
+                            f"{name}: component {component_name!r} "
+                            "is not in catalog/components.toml"
+                        )
+                        continue
+
+                    component_packages = component.get("packages", [])
+
+                    if (
+                        not valid_string_list(component_packages)
+                        or not component_packages
+                    ):
+                        problems.append(
+                            f"{name}: component {component_name!r} "
+                            "must list at least one package"
+                        )
+
             if (
                 valid_string_list(groups)
                 and valid_string_list(packages)
@@ -274,12 +303,14 @@ def check(system, architectures, drivers, desktops):
         ):
             groups = desktop.get("groups", [])
             packages = desktop.get("packages", [])
+            selected = desktop.get("components", [])
 
             extra = " +cuda" if cuda is True else ""
 
             if (
                 valid_string_list(groups)
                 and valid_string_list(packages)
+                and valid_string_list(selected)
             ):
                 lines.append(
                     f"{name}: {arch_name} "
@@ -287,6 +318,7 @@ def check(system, architectures, drivers, desktops):
                     f"{image} = {desktop_name} "
                     f"{len(groups)} groups + "
                     f"{len(packages)} packages + "
+                    f"{len(selected)} components + "
                     f"{driver_name}{extra} | "
                     f"{channel} | {base}"
                 )
@@ -314,12 +346,14 @@ def main():
     architectures = load("catalog/architectures.toml")
     drivers = load("catalog/drivers.toml")
     desktops = load("catalog/desktops.toml")
+    components = load("catalog/components.toml")
 
     lines = check(
         system,
         architectures,
         drivers,
         desktops,
+        components,
     )
 
     if args.check:
@@ -327,7 +361,8 @@ def main():
             f"OK: {len(lines)} machine(s), "
             f"{len(architectures)} architecture(s), "
             f"{len(drivers)} driver(s), "
-            f"{len(desktops)} desktop(s)"
+            f"{len(desktops)} desktop(s), "
+            f"{len(components)} component(s)"
         )
 
         for line in lines:
@@ -377,6 +412,25 @@ def main():
     if cuda:
         driver_packages.append(driver["cuda_package"])
 
+    # Shared components are flattened here, not in the Containerfile: one
+    # place decides what the image contains, and the stage only installs.
+    component_packages = []
+    seen_packages = set()
+
+    for component_name in desktop.get("components", []):
+        component = components.get(component_name)
+
+        if not isinstance(component, dict):
+            fail(
+                f"component {component_name!r} is not in "
+                "catalog/components.toml"
+            )
+
+        for package in component.get("packages", []):
+            if package not in seen_packages:
+                seen_packages.add(package)
+                component_packages.append(package)
+
     values = {
         "MACHINE": machine_name,
         "OWNER": owner,
@@ -393,6 +447,7 @@ def main():
         "DESKTOP_PACKAGES": " ".join(
             desktop.get("packages", [])
         ),
+        "COMPONENT_PACKAGES": " ".join(component_packages),
         "DESKTOP_REMOVE": " ".join(
             desktop.get("remove", [])
         ),
