@@ -318,12 +318,21 @@ if [ "$CHUNKAH" = 1 ]; then
 
   podman inspect "$CUR" > "$CFG"
 
+  # Fedora's standard bootc base image ships the chunkah package on purpose
+  # (fedora/bootc/base-images: standard.yaml), so derived images can be rechunked
+  # without pulling a third-party container. Run that binary, not quay.io/coreos/chunkah.
+  echo "rechunk          $(podman run --rm \
+    --platform "$CONTAINER_PLATFORM" \
+    --entrypoint /usr/bin/chunkah \
+    "$BASE" --version)"
+
   podman run --rm \
     --platform "$CONTAINER_PLATFORM" \
     --mount=type=image,src="$CUR",target=/chunkah \
     -v "$CFG:/chunkah-config.json:ro" \
     -v "$OUT:/run/out" \
-    quay.io/coreos/chunkah@sha256:71e593421c5de7dcc7c8c5c50e98d3bac572055a76f399f61a491d123c20a523 \
+    --entrypoint /usr/bin/chunkah \
+    "$BASE" \
     build --verbose --compressed --compression-level 9 --max-layers 384 \
     --prune /sysroot/ \
     --label ostree.commit- --label ostree.final-diffid- --label ostree.bootable- \
