@@ -42,8 +42,7 @@ on:
         description: "Rechunk the final image with Chunkah"
         type: boolean
         default: false
-
-  schedule:
+schedule:
     - cron: "17 19 * * *"
 
 permissions:
@@ -71,10 +70,11 @@ jobs:
         env:
           DESKTOP: ${{ github.event_name == 'workflow_dispatch' && inputs.desktop || 'all' }}
           VARIANT: ${{ github.event_name == 'workflow_dispatch' && inputs.variant || 'all' }}
+          # 手动触发时完全听输入；定时任务没有 inputs，固定跑完整的推送+切层。
           STOP: ${{ github.event_name == 'workflow_dispatch' && inputs.stop_after || 'all' }}
-          PUSH: ${{ github.event_name == 'workflow_dispatch' && inputs.push || 'false' }}
-          CHUNKAH: ${{ github.event_name == 'workflow_dispatch' && inputs.chunkah || 'false' }}
-        run: |
+          PUSH: ${{ github.event_name != 'workflow_dispatch' || inputs.push }}
+          CHUNKAH: ${{ github.event_name != 'workflow_dispatch' || inputs.chunkah }}
+run: |
           set -euo pipefail
 
           desktops_all=(kde gnome sway budgie cosmic)
@@ -111,8 +111,7 @@ jobs:
           echo "push=$PUSH" >> "$GITHUB_OUTPUT"
           echo "chunkah=$CHUNKAH" >> "$GITHUB_OUTPUT"
           echo "building: $machines"
-
-  build:
+build:
     name: build (${{ matrix.machine }})
     needs: prepare
     runs-on: ubuntu-24.04
@@ -150,7 +149,7 @@ jobs:
             sudo apt-get -qq purge -y \
               '^llvm-.*' \
               '^temurin-.*' \
-              '^mongodb-.*' \
+'^mongodb-.*' \
               '^mysql-.*' || true
             sudo apt-get -qq autoremove -y || true
           fi
@@ -209,15 +208,6 @@ jobs:
           fi
 
           bash build.sh "${args[@]}" 2>&1 | tee "build-$MACHINE.log"
-
-      - name: Keep build logs
-        if: always()
-        uses: actions/upload-artifact@v6
-        with:
-          name: build-log-${{ matrix.machine }}-${{ github.run_id }}
-          path: build-${{ matrix.machine }}.log
-          if-no-files-found: ignore
-          retention-days: 7
 
       - name: Show built images
         if: always()
