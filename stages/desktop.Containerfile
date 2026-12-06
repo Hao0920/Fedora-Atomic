@@ -1,9 +1,12 @@
-# stage 4/5: desktop + shared components.
+# stage 4/5: desktop only.
 #
-# The desktop itself comes from catalog/desktops.toml (comps groups plus
-# desktop-specific packages); the parts every desktop shares come from
-# catalog/components.toml. Both go in one transaction: install correctness
-# first, size tuning later.
+# The desktop comes from catalog/desktops.toml, whose group list is copied
+# verbatim from the desktop's own comps environment - the same definition
+# Fedora composes the Spin and the atomic image from. Nothing is added on top:
+# no hand-picked packages, no component shelf, nothing removed.
+#
+# catalog/components.toml (codecs, CLI, virtualisation, extras) stays empty
+# until the plain desktops are proven on hardware.
 
 ARG BASE
 FROM ${BASE}
@@ -13,15 +16,12 @@ ARG PACKAGES
 ARG COMPONENT_PACKAGES
 ARG REMOVE
 
-# ---- 1. Desktop + components ---------------------------------------------
-# Weak deps stay on: GNOME and KDE pull part of their session through them, and
-# the component packages are ordinary leaf packages whose weak deps resolve to
-# things the session wants anyway.
+# ---- 1. Desktop ------------------------------------------------------------
+# One transaction, weak deps left at dnf's default (on): part of a GNOME or KDE
+# session arrives exactly that way, and turning them off is a size decision
+# this stage deliberately does not make yet.
 #
-# @input-methods is installed as Fedora ships it, engines included. The Rime
-# work (replacing those engines, and choosing ibus vs fcitx5 per desktop) comes
-# in a later step; keeping this step free of it means a failed build here is a
-# desktop problem, not an input-method problem.
+# @input-methods is installed as Fedora ships it, engines included.
 RUN set -eux; \
     if [ -z "$GROUPS" ] && [ -z "$PACKAGES" ]; then \
       echo "No desktop groups or packages specified" >&2; \
