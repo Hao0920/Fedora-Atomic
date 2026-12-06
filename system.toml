@@ -38,7 +38,7 @@ image = "fedora-atomic-kde-nvidia-legacy"
 driver = "nvidia-580"
 kernel = "ogc-lts"
 desktop = "kde"
-cuda = false
+cuda = true
 
 # GTX 16xx / RTX 20xx and newer — 620 branch
 [machines.kde-nvidia]
@@ -48,7 +48,7 @@ channel = "rawhide"
 image = "fedora-atomic-kde-nvidia"
 driver = "nvidia-620"
 desktop = "kde"
-cuda = false
+cuda = true
 
 # AMD / Intel — in-kernel amdgpu / i915 + Mesa
 [machines.gnome]
@@ -69,7 +69,7 @@ image = "fedora-atomic-gnome-nvidia-legacy"
 driver = "nvidia-580"
 kernel = "ogc-lts"
 desktop = "gnome"
-cuda = false
+cuda = true
 
 # GTX 16xx / RTX 20xx and newer — 620 branch
 [machines.gnome-nvidia]
@@ -79,7 +79,7 @@ channel = "rawhide"
 image = "fedora-atomic-gnome-nvidia"
 driver = "nvidia-620"
 desktop = "gnome"
-cuda = false
+cuda = true
 
 # AMD / Intel — in-kernel amdgpu / i915 + Mesa
 [machines.sway]
@@ -100,7 +100,7 @@ image = "fedora-atomic-sway-nvidia-legacy"
 driver = "nvidia-580"
 kernel = "ogc-lts"
 desktop = "sway"
-cuda = false
+cuda = true
 
 # GTX 16xx / RTX 20xx and newer — 620 branch
 [machines.sway-nvidia]
@@ -110,7 +110,7 @@ channel = "rawhide"
 image = "fedora-atomic-sway-nvidia"
 driver = "nvidia-620"
 desktop = "sway"
-cuda = false
+cuda = true
 
 # AMD / Intel — in-kernel amdgpu / i915 + Mesa
 [machines.budgie]
@@ -131,7 +131,7 @@ image = "fedora-atomic-budgie-nvidia-legacy"
 driver = "nvidia-580"
 kernel = "ogc-lts"
 desktop = "budgie"
-cuda = false
+cuda = true
 
 # GTX 16xx / RTX 20xx and newer — 620 branch
 [machines.budgie-nvidia]
@@ -141,7 +141,7 @@ channel = "rawhide"
 image = "fedora-atomic-budgie-nvidia"
 driver = "nvidia-620"
 desktop = "budgie"
-cuda = false
+cuda = true
 
 # AMD / Intel — in-kernel amdgpu / i915 + Mesa
 [machines.cosmic]
@@ -162,7 +162,7 @@ image = "fedora-atomic-cosmic-nvidia-legacy"
 driver = "nvidia-580"
 kernel = "ogc-lts"
 desktop = "cosmic"
-cuda = false
+cuda = true
 
 # GTX 16xx / RTX 20xx and newer — 620 branch
 [machines.cosmic-nvidia]
@@ -172,4 +172,4 @@ channel = "rawhide"
 image = "fedora-atomic-cosmic-nvidia"
 driver = "nvidia-620"
 desktop = "cosmic"
-cuda = false
+cuda = true
