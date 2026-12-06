@@ -13,7 +13,7 @@ Usage: bash build.sh [options]
   --owner NAME         registry owner
   --push               push TAG and move the configured channel tag
   --dry-run            print the resolved assembly and exit
-  --stop-after STAGE   base | driver | desktop
+  --stop-after STAGE   base | repos | driver | desktop
   --chunkah            split the final image into rpm-level layers
 
 Environment:
@@ -73,9 +73,9 @@ while [ $# -gt 0 ]; do
 done
 
 case "${STOP_AFTER:-all}" in
-  all|base|driver|desktop) ;;
+  all|base|repos|driver|desktop) ;;
   *)
-    echo "--stop-after accepts base, driver or desktop" >&2
+    echo "--stop-after accepts base, repos, driver or desktop" >&2
     exit 2
     ;;
 esac
@@ -99,7 +99,7 @@ fi
 while IFS= read -r -d '' key &&
       IFS= read -r -d '' value; do
   case "$key" in
-    MACHINE|OWNER|IMAGE|BASE|CHANNEL|ARCHITECTURE|CONTAINER_PLATFORM|FEDORA_ARCH|DESKTOP|DESKTOP_GROUPS|DESKTOP_PACKAGES|DESKTOP_REMOVE|DRIVER|DRIVER_KIND|DRIVER_AKMOD|DRIVER_PKGS|DRIVER_FIRMWARE|DRIVER_CLOSED)
+    MACHINE|OWNER|IMAGE|BASE|CHANNEL|ARCHITECTURE|CONTAINER_PLATFORM|FEDORA_ARCH|DESKTOP|DESKTOP_GROUPS|DESKTOP_PACKAGES|COMPONENT_PACKAGES|DESKTOP_REMOVE|DRIVER|DRIVER_KIND|DRIVER_AKMOD|DRIVER_PKGS|DRIVER_FIRMWARE|DRIVER_CLOSED)
       ;;
     *)
       echo "unexpected resolver key: $key" >&2
@@ -160,6 +160,7 @@ echo "driver           $DRIVER (kind=$DRIVER_KIND)"
 echo "desktop          $DESKTOP"
 echo "groups           ${DESKTOP_GROUPS:-(none)}"
 echo "packages         ${DESKTOP_PACKAGES:-(none)}"
+echo "components       ${COMPONENT_PACKAGES:-(none)}"
 echo "remove           ${DESKTOP_REMOVE:-(none)}"
 echo "own files        ${OVERLAY_FILES:-(none)}"
 echo "chunkah          $CHUNKAH"
@@ -214,7 +215,22 @@ podman build \
 
 stop_here base
 
-# ---- 2. Driver --------------------------------------------------------------
+# ---- 2. Repos ---------------------------------------------------------------
+
+NEXT="$REGISTRY/repos:$TAG"
+
+podman build \
+  --platform "$CONTAINER_PLATFORM" \
+  --build-arg "BASE=$CUR" \
+  --build-arg "RPMFUSION_RELEASE=$RPMFUSION_RELEASE" \
+  -t "$NEXT" \
+  -f stages/repos.Containerfile .
+
+CUR="$NEXT"
+
+stop_here repos
+
+# ---- 3. Driver --------------------------------------------------------------
 
 if [ "$DRIVER_KIND" = "nvidia" ]; then
   NEXT="$REGISTRY/driver-$DRIVER:$TAG"
@@ -222,7 +238,6 @@ if [ "$DRIVER_KIND" = "nvidia" ]; then
   podman build \
     --platform "$CONTAINER_PLATFORM" \
     --build-arg "BASE=$CUR" \
-    --build-arg "RPMFUSION_RELEASE=$RPMFUSION_RELEASE" \
     --build-arg "AKMOD_PKG=$DRIVER_AKMOD" \
     --build-arg "DRIVER_PKGS=$DRIVER_PKGS" \
     --build-arg "FIRMWARE=$DRIVER_FIRMWARE" \
@@ -235,7 +250,7 @@ fi
 
 stop_here driver
 
-# ---- 3. Desktop -------------------------------------------------------------
+# ---- 4. Desktop -------------------------------------------------------------
 
 NEXT="$IMAGE:raw-$TAG"
 
@@ -244,6 +259,7 @@ podman build \
   --build-arg "BASE=$CUR" \
   --build-arg "GROUPS=$DESKTOP_GROUPS" \
   --build-arg "PACKAGES=$DESKTOP_PACKAGES" \
+  --build-arg "COMPONENT_PACKAGES=$COMPONENT_PACKAGES" \
   --build-arg "REMOVE=$DESKTOP_REMOVE" \
   -t "$NEXT" \
   -f stages/desktop.Containerfile .
@@ -252,7 +268,7 @@ CUR="$NEXT"
 
 stop_here desktop
 
-# ---- 4. Overlay -------------------------------------------------------------
+# ---- 5. Overlay -------------------------------------------------------------
 
 if [ -n "$OVERLAY_FILES" ]; then
   NEXT="$REGISTRY/overlay:$TAG"
@@ -266,7 +282,7 @@ if [ -n "$OVERLAY_FILES" ]; then
   CUR="$NEXT"
 fi
 
-# ---- 5. Chunkah (optional) --------------------------------------------------
+# ---- 6. Chunkah (optional) --------------------------------------------------
 
 FINAL="$CUR"
 
@@ -321,7 +337,7 @@ if [ "$CHUNKAH" = 1 ]; then
 
 fi
 
-# ---- 6. Final tags ----------------------------------------------------------
+# ---- 9. Final tags ----------------------------------------------------------
 
 podman tag "$FINAL" "$IMAGE:$TAG"
 podman tag "$FINAL" "$IMAGE:$CHANNEL"
@@ -332,7 +348,7 @@ if [ "$PUSH" = 0 ]; then
   exit 0
 fi
 
-# ---- 7. Push ----------------------------------------------------------------
+# ---- 10. Push ---------------------------------------------------------------
 
 retry 3 podman push "$IMAGE:$TAG"
 retry 3 podman push "$IMAGE:$CHANNEL"
