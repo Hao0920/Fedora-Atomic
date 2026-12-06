@@ -1,0 +1,118 @@
+# Shared component catalog.
+#
+# The categories below are what a desktop image of this kind needs; the lists
+# are drawn for this repo under two hard constraints:
+#
+#   1. every name must resolve on Fedora Rawhide today. Verified against the
+#      rawhide primary metadata on 2026-12-06 (67374 source names).
+#   2. nothing here may depend on Terra or a COPR. An image that cannot be
+#      rebuilt because a third-party repo lagged behind rawhide is worse than
+#      one without an application.
+#
+# Packages that only exist in RPM Fusion are marked; stages/repos.Containerfile
+# adds free and nonfree for every machine.
+#
+# Nothing here is a size optimization yet: install correctness first, then
+# trim.
+
+# Fonts and CJK: without default-fonts-cjk-sans Chinese text falls back to a
+# bitmap face, and glibc-all-langpacks keeps non-English locales usable.
+[fonts]
+packages = [
+  "default-fonts",
+  "default-fonts-core-emoji",
+  "default-fonts-cjk-sans",
+  "google-noto-color-emoji-fonts",
+  "google-noto-emoji-fonts",
+  "google-noto-sans-cjk-vf-fonts",
+  "fira-code-fonts",
+  "jetbrains-mono-fonts-all",
+  "glibc-all-langpacks",
+  "langpacks-fonts-zh_CN",
+  "langpacks-fonts-zh_TW",
+]
+
+# Modern CLI replacements: small, no service, no conflict with a desktop.
+[cli]
+packages = [
+  "ripgrep",
+  "fd-find",
+  "zoxide",
+  "eza",
+  "fzf",
+  "bat",
+  "fastfetch",
+  "duf",
+  "gum",
+  "btop",
+  "brightnessctl",
+  "playerctl",
+  "jq",
+  "tree",
+  "unzip",
+]
+
+# The input method is NOT a component. This step leaves Fedora's default
+# engines alone; the Rime work (ibus-rime or fcitx5-rime, decided per desktop,
+# plus 白霜词库) is a later step and does not belong in the component catalog.
+
+# libvirt/qemu with TPM and OVMF, so Windows 11 guests and Secure Boot work.
+[virtualisation]
+packages = [
+  "libvirt",
+  "qemu-kvm",
+  "swtpm",
+  "swtpm-tools",
+  "edk2-ovmf",
+  "dnsmasq",
+  "virt-manager",
+  "guestfs-tools",
+  "spice-vdagent",
+]
+
+# Hardware video/audio codecs. libfreeaptx and pipewire-codec-aptx come from
+# RPM Fusion free, the rest from Fedora; openh264 is Fedora's own build.
+# RPM Fusion's gstreamer1-plugins-ugly is deliberately absent: it would have to
+# obsolete Fedora's -ugly-free, and an install-time conflict is not worth the
+# two extra codecs while the goal is a build that always succeeds.
+[codecs]
+packages = [
+  "libfreeaptx",
+  "pipewire-codec-aptx",
+  "gstreamer1-plugins-bad-free-extras",
+  "libbluray",
+  "libbluray-utils",
+  "gstreamer1-plugin-openh264",
+  "gstreamer1-plugins-good-extras",
+]
+
+# Desktop plumbing: zram (a bootc image has no swap partition), power
+# profiles, XDG dirs, the GTK portal backend, Flatpak.
+[system-tools]
+packages = [
+  "zram-generator",
+  "power-profiles-daemon",
+  "xdg-user-dirs",
+  "xdg-desktop-portal-gtk",
+  "flatpak",
+]
+
+# Cross-desktop quality of life: GTK3 apps that follow a dark theme, a
+# graphical diff tool, a terminal not tied to one desktop.
+[extras]
+packages = [
+  "adw-gtk3-theme",
+  "meld",
+  "kitty",
+  "qt6-qtdeclarative",
+]
+
+# Opt-in: no desktop references it. Add "gaming" to a desktop's components
+# list to pull Steam (RPM Fusion nonfree) and Vulkan tools. mangohud and
+# gamescope stay out: on rawhide they are Terra-only.
+[gaming]
+packages = [
+  "steam",
+  "vulkan-tools",
+  "gamemode",
+]

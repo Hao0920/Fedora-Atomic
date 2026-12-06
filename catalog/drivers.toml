@@ -13,7 +13,7 @@ label = "None (AMD / Intel use in-kernel amdgpu / i915 + Mesa)"
 
 [nvidia-580]
 kind = "nvidia"
-label = "NVIDIA 580 (Maxwell / Pascal / Volta, closed kernel module)"
+label = "NVIDIA 580 (Maxwell / Pascal / Volta, closed module) — GTX 10xx and older (nvidia-legacy)"
 akmod = "akmod-nvidia-580xx"
 packages = ["xorg-x11-drv-nvidia-580xx"]
 cuda_package = "xorg-x11-drv-nvidia-580xx-cuda"
@@ -22,7 +22,7 @@ require_closed = true      # an open build here means the card would not boot
 
 [nvidia-620]
 kind = "nvidia"
-label = "NVIDIA 620 (Turing and newer, open or closed module)"
+label = "NVIDIA 620 (Turing and newer) — GTX 16xx / RTX 20xx and newer (nvidia)"
 akmod = "akmod-nvidia"
 packages = ["xorg-x11-drv-nvidia"]
 cuda_package = "xorg-x11-drv-nvidia-cuda"

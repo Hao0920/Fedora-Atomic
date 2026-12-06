@@ -1,28 +1,56 @@
-
 # Fedora Rawhide rolling-release desktop catalog.
 #
-# This project builds Fedora Bootc Atomic desktop images.
-# Rawhide remains the base distribution and tracks upstream updates.
+# Each desktop picks Fedora comps groups, individual RPM packages, and any
+# number of entries from catalog/components.toml. The component catalog holds
+# what every desktop wants (fonts, CLI, fcitx5, virtualisation, codecs) so the
+# five desktops stay readable and do not drift apart.
 #
-# A desktop can use Fedora comps groups, individual RPM packages, or both.
-# Applications intended for Flatpak should generally not be baked into
-# the base image.
+# Rules kept from the audit:
+#   * no @dial-up / @guest-desktop-agents: they pull the ppp stack and the
+#     remote-desktop agent set into every image, both covered by explicit
+#     packages when actually needed
+#   * desktop groups are installed with weak deps enabled (GNOME and KDE need
+#     some of them to start), the component packages are installed with weak
+#     deps disabled to keep the layer small
+#   * applications that ship as Flatpak stay out of the image
+#   * @input-methods stays in every desktop: the group is what Fedora means by
+#     "input methods", and stages/desktop.Containerfile installs it with its
+#     engines excluded, because Rime is the engine these images actually ship.
+#     Keeping the group name means a future non-engine member of the group
+#     still reaches the image; the seven default engines do not, so they can
+#     no longer drag ibus into desktops that do not want it.
 
 [kde]
 groups = [
   "core", "base-graphical", "standard", "fonts", "multimedia", "printing",
-  "input-methods", "networkmanager-submodules", "hardware-support",
-  "desktop-accessibility", "guest-desktop-agents", "dial-up",
+  "networkmanager-submodules", "hardware-support",
+  "desktop-accessibility",
   "kde-desktop",
+  "input-methods",
+]
+packages = [
+  "kdeconnectd", "kf6-qqc2-desktop-style",
+]
+components = [
+  "fonts", "cli", "virtualisation", "codecs",
+  "system-tools", "extras",
 ]
 remove = []
 
 [gnome]
 groups = [
   "core", "base-graphical", "standard", "fonts", "multimedia", "printing",
-  "input-methods", "networkmanager-submodules", "hardware-support",
-  "desktop-accessibility", "guest-desktop-agents", "dial-up",
+  "networkmanager-submodules", "hardware-support",
+  "desktop-accessibility",
   "gnome-desktop",
+  "input-methods",
+]
+packages = [
+  "gnome-tweaks", "gnome-extensions-app", "xdg-desktop-portal-gnome",
+]
+components = [
+  "fonts", "cli", "virtualisation", "codecs",
+  "system-tools", "extras",
 ]
 remove = []
 
@@ -30,31 +58,50 @@ remove = []
 groups = [
   "core", "base-graphical", "standard", "fonts", "multimedia", "printing",
   "networkmanager-submodules", "hardware-support",
-  "guest-desktop-agents", "dial-up",
   "swaywm",
+  "input-methods",
+]
+packages = [
+  "swaybg", "swayidle", "swaylock", "waybar", "wofi", "foot", "mako",
+  "grim", "slurp", "wl-clipboard", "xdg-desktop-portal-wlr",
+]
+components = [
+  "fonts", "cli", "virtualisation", "codecs",
+  "system-tools", "extras",
 ]
 remove = []
 
 [budgie]
 groups = [
   "core", "base-graphical", "base-x", "standard", "fonts",
-  "multimedia", "printing", "input-methods",
-  "networkmanager-submodules", "hardware-support",
-  "desktop-accessibility", "guest-desktop-agents", "dial-up",
+  "multimedia", "printing",   "networkmanager-submodules", "hardware-support",
+  "desktop-accessibility",
+  "budgie-desktop",
+  "input-methods",
 ]
 packages = [
-  "budgie-desktop",
+  "nemo", "gnome-terminal",
+]
+components = [
+  "fonts", "cli", "virtualisation", "codecs",
+  "system-tools", "extras",
 ]
 remove = []
 
 [cosmic]
 groups = [
   "core", "base-graphical", "base-x", "standard", "fonts",
-  "multimedia", "printing", "input-methods",
-  "networkmanager-submodules", "hardware-support",
-  "desktop-accessibility", "guest-desktop-agents", "dial-up",
+  "multimedia", "printing",   "networkmanager-submodules", "hardware-support",
+  "desktop-accessibility",
+  "cosmic-desktop",
+  "input-methods",
 ]
 packages = [
-  "cosmic-session",
+  "cosmic-term", "cosmic-files", "cosmic-edit", "cosmic-store",
+  "cosmic-player",
+]
+components = [
+  "fonts", "cli", "virtualisation", "codecs",
+  "system-tools", "extras",
 ]
 remove = []
