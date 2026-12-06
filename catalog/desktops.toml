@@ -1,107 +1,93 @@
-# Fedora Rawhide rolling-release desktop catalog.
+# Fedora Rawhide desktop catalog: one entry per desktop, and the group list is
+# copied verbatim from that desktop's comps environment, nothing added.
 #
-# Each desktop picks Fedora comps groups, individual RPM packages, and any
-# number of entries from catalog/components.toml. The component catalog holds
-# what every desktop wants (fonts, CLI, fcitx5, virtualisation, codecs) so the
-# five desktops stay readable and do not drift apart.
+# Source: the rawhide comps (comps-Everything.x86_64.xml) published in the
+# Everything repository on 2026-12-07. The environment IDs used here are:
+#   kde     -> kde-desktop-environment
+#   gnome   -> workstation-product-environment  (Fedora Workstation / Silverblue)
+#   sway    -> sway-desktop-environment         (Fedora Sway Spin / Sway Atomic)
+#   budgie  -> budgie-desktop-environment       (Fedora Budgie Spin / Budgie Atomic)
+#   cosmic  -> cosmic-desktop-environment       (Fedora COSMIC Spin / COSMIC Atomic)
 #
-# Rules kept from the audit:
-#   * no @dial-up / @guest-desktop-agents: they pull the ppp stack and the
-#     remote-desktop agent set into every image, both covered by explicit
-#     packages when actually needed
-#   * desktop groups are installed with weak deps enabled (GNOME and KDE need
-#     some of them to start), the component packages are installed with weak
-#     deps disabled to keep the layer small
-#   * applications that ship as Flatpak stay out of the image
-#   * @input-methods stays in every desktop: the group is what Fedora means by
-#     "input methods", and stages/desktop.Containerfile installs it with its
-#     engines excluded, because Rime is the engine these images actually ship.
-#     Keeping the group name means a future non-engine member of the group
-#     still reaches the image; the seven default engines do not, so they can
-#     no longer drag ibus into desktops that do not want it.
+# Rules:
+#   * groups = the environment's grouplist, exactly. Environment "options" are
+#     by definition not installed, so they stay out (they are listed at the
+#     bottom of this file for reference).
+#   * packages = [] and components = []: a desktop must install what Fedora
+#     installs for that desktop and nothing else. catalog/components.toml is a
+#     separate shelf, switched on per desktop only when a machine needs it.
+#   * remove = []: nothing is taken back out.
+#
+# Deliberate difference that is not ours to fix: on the atomic images Fedora
+# ships Firefox and LibreOffice as Flatpaks, not as rpm. Silverblue/Kinoite
+# therefore get them from Flathub, while these images get the rpm from the
+# group list. That is a packaging choice, not a packaging gap; revisit when
+# Flatpak preinstallation becomes part of the overlay.
 
 [kde]
+# kde-desktop-environment
 groups = [
-  "core", "base-graphical", "standard", "fonts", "multimedia", "printing",
-  "networkmanager-submodules", "hardware-support",
-  "desktop-accessibility",
-  "kde-desktop",
-  "input-methods",
+  "base-graphical", "core", "desktop-accessibility", "dial-up", "fonts",
+  "guest-desktop-agents", "hardware-support", "input-methods", "kde-desktop",
+  "multimedia", "networkmanager-submodules", "printing", "standard",
 ]
-packages = [
-  "kdeconnectd", "kf6-qqc2-desktop-style",
-]
-components = [
-  "fonts", "cli", "virtualisation", "codecs",
-  "system-tools", "extras",
-]
+packages = []
+components = []
 remove = []
 
 [gnome]
+# workstation-product-environment
 groups = [
-  "core", "base-graphical", "standard", "fonts", "multimedia", "printing",
-  "networkmanager-submodules", "hardware-support",
-  "desktop-accessibility",
-  "gnome-desktop",
-  "input-methods",
+  "base-graphical", "container-management", "core", "desktop-accessibility",
+  "firefox", "fonts", "gnome-desktop", "guest-desktop-agents",
+  "hardware-support", "libreoffice", "multimedia",
+  "networkmanager-submodules", "printing", "workstation-product",
 ]
-packages = [
-  "gnome-tweaks", "gnome-extensions-app", "xdg-desktop-portal-gnome",
-]
-components = [
-  "fonts", "cli", "virtualisation", "codecs",
-  "system-tools", "extras",
-]
+packages = []
+components = []
 remove = []
 
 [sway]
+# sway-desktop-environment (note: no input-methods, no desktop-accessibility,
+# no base-x in Fedora's own Sway environment)
 groups = [
-  "core", "base-graphical", "standard", "fonts", "multimedia", "printing",
-  "networkmanager-submodules", "hardware-support",
-  "swaywm",
-  "input-methods",
+  "base-graphical", "core", "dial-up", "fonts", "guest-desktop-agents",
+  "hardware-support", "multimedia", "networkmanager-submodules", "printing",
+  "standard", "swaywm",
 ]
-packages = [
-  "swaybg", "swayidle", "swaylock", "waybar", "wofi", "foot", "mako",
-  "grim", "slurp", "wl-clipboard", "xdg-desktop-portal-wlr",
-]
-components = [
-  "fonts", "cli", "virtualisation", "codecs",
-  "system-tools", "extras",
-]
+packages = []
+components = []
 remove = []
 
 [budgie]
+# budgie-desktop-environment
 groups = [
-  "core", "base-graphical", "base-x", "standard", "fonts",
-  "multimedia", "printing",   "networkmanager-submodules", "hardware-support",
-  "desktop-accessibility",
-  "budgie-desktop",
-  "input-methods",
+  "base-x", "budgie-desktop", "budgie-desktop-apps", "core",
+  "desktop-accessibility", "dial-up", "fonts", "guest-desktop-agents",
+  "hardware-support", "input-methods", "multimedia",
+  "networkmanager-submodules", "printing", "standard",
 ]
-packages = [
-  "nemo", "gnome-terminal",
-]
-components = [
-  "fonts", "cli", "virtualisation", "codecs",
-  "system-tools", "extras",
-]
+packages = []
+components = []
 remove = []
 
 [cosmic]
+# cosmic-desktop-environment
 groups = [
-  "core", "base-graphical", "base-x", "standard", "fonts",
-  "multimedia", "printing",   "networkmanager-submodules", "hardware-support",
-  "desktop-accessibility",
-  "cosmic-desktop",
-  "input-methods",
+  "base-graphical", "core", "cosmic-desktop", "cosmic-desktop-apps",
+  "desktop-accessibility", "dial-up", "firefox", "fonts",
+  "guest-desktop-agents", "hardware-support", "input-methods", "libreoffice",
+  "multimedia", "networkmanager-submodules", "printing", "standard",
 ]
-packages = [
-  "cosmic-term", "cosmic-files", "cosmic-edit", "cosmic-store",
-  "cosmic-player",
-]
-components = [
-  "fonts", "cli", "virtualisation", "codecs",
-  "system-tools", "extras",
-]
+packages = []
+components = []
 remove = []
+
+# ---- Environment options, NOT installed -----------------------------------
+# Kept here so a later "add one thing" step has the exact Fedora vocabulary:
+#   kde-desktop-environment:    3d-printing cloud-management firefox kde-apps
+#                               kde-education kde-media kde-pim libreoffice
+#   workstation-product-env:   domain-client
+#   sway-desktop-environment:  firefox swaywm-extended
+#   budgie-desktop-environment: (none)
+#   cosmic-desktop-environment: (none)
