@@ -328,7 +328,8 @@ if [ "$CHUNKAH" = 1 ]; then
     --fatal-warnings \
     --skip sysusers \
     --skip var-tmpfiles \
-    --skip nonempty-run-tmp
+    --skip nonempty-run-tmp \
+    --skip nonempty-boot
 
   podman rmi "$CUR" || true
 
