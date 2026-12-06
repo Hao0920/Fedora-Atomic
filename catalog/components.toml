@@ -91,7 +91,7 @@ packages = [
 [system-tools]
 packages = [
   "zram-generator",
-  "power-profiles-daemon",
+  "tuned-ppd",
   "xdg-user-dirs",
   "xdg-desktop-portal-gtk",
   "flatpak",
