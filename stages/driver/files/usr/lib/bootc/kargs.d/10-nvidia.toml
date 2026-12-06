@@ -1,6 +1,14 @@
-# Kernel arguments declared to bootc: applied at install time and kept across
-# upgrades, no grubby needed after the fact.
-#   nvidia-drm.modeset=1                     KMS through the nvidia driver, required for Wayland
-#   nvidia-drm.fbdev=1                       KDE needs fbdev on nvidia, otherwise black screen / flicker
-#   NVreg_PreserveVideoMemoryAllocations=1   keeps video memory across suspend and resume
-kargs = ["nvidia-drm.modeset=1", "nvidia-drm.fbdev=1", "nvidia.NVreg_PreserveVideoMemoryAllocations=1"]
+# Kernel arguments the NVIDIA machines need to bring up KMS and to survive
+# suspend/resume without a corrupted framebuffer.
+#
+# They are harmless on the AMD / Intel machines: the parameters belong to
+# modules that are simply not loaded there, so the kernel ignores them.
+#
+# Written through bootc's kargs.d so a fresh install gets them without anyone
+# typing them into grubby. Machines that already carry these arguments (e.g.
+# upgraded from an older rpm-ostree install) keep a single copy.
+kargs = [
+  "nvidia-drm.modeset=1",
+  "nvidia-drm.fbdev=1",
+  "nvidia.NVreg_PreserveVideoMemoryAllocations=1",
+]
