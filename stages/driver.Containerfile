@@ -1,4 +1,3 @@
-
 # stage 2/4: NVIDIA driver block.
 
 ARG BASE
@@ -12,8 +11,17 @@ ARG REQUIRE_CLOSED=0
 
 COPY stages/driver/files/ /
 
-RUN install -d /usr/lib/modules-load.d && \
-    printf '%s\n' nvidia_drm nvidia_uvm > /usr/lib/modules-load.d/nvidia.conf
+RUN set -eux; \
+    install -d /usr/lib/modules-load.d; \
+    printf '%s\n' nvidia_drm nvidia_uvm > /usr/lib/modules-load.d/nvidia.conf; \
+    case "$REQUIRE_CLOSED" in \
+      0|1) ;; \
+      *) echo "REQUIRE_CLOSED must be 0 or 1" >&2; exit 1 ;; \
+    esac; \
+    case "$FIRMWARE" in \
+      keep|drop) ;; \
+      *) echo "unsupported FIRMWARE value: $FIRMWARE" >&2; exit 1 ;; \
+    esac
 
 # Configure RPM Fusion repositories matching the Fedora base.
 RUN set -eux; \
@@ -69,28 +77,76 @@ RUN set -eux; \
 RUN set -eux; \
     trap 'rc=$?; [ "$rc" -eq 0 ] || { echo "== build failed rc=$rc =="; tail -n 200 /var/cache/akmods/*/*.log 2>/dev/null || true; }' EXIT; \
     kver="$(rpm -q kernel --qf '%{VERSION}-%{RELEASE}.%{ARCH}\n' | sort -V | tail -1)"; \
+    test -n "$kver"; \
     echo "kernel: $kver"; \
     echo "RPM Fusion release: $RPMFUSION_RELEASE"; \
+    test -d "/usr/lib/modules/$kver"; \
+    module_dir_count="$(find /usr/lib/modules -mindepth 1 -maxdepth 1 -type d | wc -l)"; \
+    test "$module_dir_count" -eq 1; \
+    initramfs="/usr/lib/modules/$kver/initramfs.img"; \
+    test -f "$initramfs"; \
+    command -v dracut >/dev/null 2>&1; \
+    command -v lsinitrd >/dev/null 2>&1; \
     dnf5 -y --setopt=install_weak_deps=False install akmods kmodtool "kernel-devel-$kver"; \
     getent passwd akmods >/dev/null || systemd-sysusers /usr/lib/sysusers.d/akmods.conf; \
     install -d /usr/lib/rpm/macros.d; \
-    echo '%_without_kmod_nvidia_detect 1' > /usr/lib/rpm/macros.d/macros.nvidia-closed; \
-    test "$(rpm --eval '%{?_without_kmod_nvidia_detect}')" = 1; \
+    rm -f /usr/lib/rpm/macros.d/macros.nvidia-closed; \
+    if [ "$REQUIRE_CLOSED" = 1 ]; then \
+        echo '%_without_kmod_nvidia_detect 1' > /usr/lib/rpm/macros.d/macros.nvidia-closed; \
+        test "$(rpm --eval '%{?_without_kmod_nvidia_detect}')" = 1; \
+        echo "NVIDIA module selection: forced closed"; \
+    else \
+        test -z "$(rpm --eval '%{?_without_kmod_nvidia_detect}')"; \
+        echo "NVIDIA module selection: RPM Fusion automatic detection"; \
+    fi; \
     install -d -o akmods -g akmods /run/akmods; \
     dnf5 -y --setopt=install_weak_deps=False install $AKMOD_PKG $DRIVER_PKGS; \
     akmods --force --kernels "$kver"; \
-    test -n "$(find "/usr/lib/modules/$kver/extra" -type f -name 'nvidia*.ko*' -print -quit)"; \
-    if [ "$REQUIRE_CLOSED" = 1 ] && grep -rq "Using nvidia-open" /var/cache/akmods; then \
-        echo "this branch must be a closed module, akmods built the open one;" >&2; \
-        echo "the card has no GSP, so an open build would not come up" >&2; \
+    nvidia_module="$(find "/usr/lib/modules/$kver/extra" -type f -name 'nvidia.ko*' -print -quit)"; \
+    test -n "$nvidia_module"; \
+    module_license="$(modinfo -F license "$nvidia_module")"; \
+    echo "NVIDIA core module: $nvidia_module"; \
+    echo "NVIDIA module license: $module_license"; \
+    case "$module_license" in \
+      NVIDIA) \
+        if [ "$REQUIRE_CLOSED" != 0 ] && [ "$REQUIRE_CLOSED" != 1 ]; then \
+            echo "invalid REQUIRE_CLOSED value" >&2; \
+            exit 1; \
+        fi; \
+        ;; \
+      "Dual MIT/GPL") \
+        if [ "$REQUIRE_CLOSED" = 1 ]; then \
+            echo "this driver branch requires a closed NVIDIA module, but an open module was built" >&2; \
+            exit 1; \
+        fi; \
+        ;; \
+      *) \
+        echo "unrecognized NVIDIA module license: $module_license" >&2; \
         exit 1; \
+        ;; \
+    esac; \
+    if [ "$REQUIRE_CLOSED" = 1 ]; then \
+        test "$module_license" = NVIDIA; \
     fi; \
+    depmod -a "$kver"; \
+    install -d /usr/lib/dracut/dracut.conf.d; \
+    printf '%s\n' \
+      'add_drivers+=" nvidia nvidia_modeset nvidia_drm nvidia_uvm "' \
+      > /usr/lib/dracut/dracut.conf.d/90-nvidia.conf; \
+    if [ "$FIRMWARE" = drop ]; then \
+        dnf5 -y remove nvidia-gpu-firmware 2>/dev/null || echo "base ships no nvidia-gpu-firmware, skipping"; \
+    fi; \
+    echo "Rebuilding initramfs for kernel $kver"; \
+    env DRACUT_NO_XATTR=1 dracut --force --verbose "$initramfs" "$kver"; \
+    test -s "$initramfs"; \
+    for module in nvidia nvidia_modeset nvidia_drm nvidia_uvm; do \
+        if ! lsinitrd "$initramfs" | grep -Eq "/${module}\.ko(\.(xz|zst|gz))?$"; then \
+            echo "initramfs is missing NVIDIA module: $module" >&2; \
+            exit 1; \
+        fi; \
+    done; \
+    echo "NVIDIA modules verified in initramfs"; \
     dnf5 -y remove --no-autoremove akmods kmodtool kernel-devel-matched "kernel-devel-$kver" gcc cpp make rpm-build; \
     rm -rf /run/akmods /var/cache/akmods /usr/lib/rpm/macros.d/macros.nvidia-closed; \
     dnf5 -y clean all
 
-# Only Turing and newer read the GSP firmware.
-RUN if [ "$FIRMWARE" = drop ]; then \
-      dnf5 -y remove nvidia-gpu-firmware 2>/dev/null || echo "base ships no nvidia-gpu-firmware, skipping"; \
-      dnf5 -y clean all; \
-    fi
