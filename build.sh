@@ -13,7 +13,7 @@ Usage: bash build.sh [options]
   --owner NAME         registry owner
   --push               push TAG and move the configured channel tag
   --dry-run            print the resolved assembly and exit
-  --stop-after STAGE   base | repos | driver | desktop
+  --stop-after STAGE   base | repos | kernel | driver | desktop
   --chunkah            split the final image into rpm-level layers
 
 Environment:
@@ -73,9 +73,9 @@ while [ $# -gt 0 ]; do
 done
 
 case "${STOP_AFTER:-all}" in
-  all|base|repos|driver|desktop) ;;
+  all|base|repos|kernel|driver|desktop) ;;
   *)
-    echo "--stop-after accepts base, repos, driver or desktop" >&2
+    echo "--stop-after accepts base, repos, kernel, driver or desktop" >&2
     exit 2
     ;;
 esac
@@ -99,7 +99,7 @@ fi
 while IFS= read -r -d '' key &&
       IFS= read -r -d '' value; do
   case "$key" in
-    MACHINE|OWNER|IMAGE|BASE|CHANNEL|ARCHITECTURE|CONTAINER_PLATFORM|FEDORA_ARCH|DESKTOP|DESKTOP_GROUPS|DESKTOP_PACKAGES|COMPONENT_PACKAGES|DESKTOP_REMOVE|DRIVER|DRIVER_KIND|DRIVER_AKMOD|DRIVER_PKGS|DRIVER_FIRMWARE|DRIVER_CLOSED)
+    MACHINE|OWNER|IMAGE|BASE|CHANNEL|ARCHITECTURE|CONTAINER_PLATFORM|FEDORA_ARCH|DESKTOP|DESKTOP_GROUPS|DESKTOP_PACKAGES|COMPONENT_PACKAGES|DESKTOP_REMOVE|KERNEL|KERNEL_KIND|KERNEL_IMAGE|DRIVER|DRIVER_KIND|DRIVER_AKMOD|DRIVER_PKGS|DRIVER_FIRMWARE|DRIVER_CLOSED)
       ;;
     *)
       echo "unexpected resolver key: $key" >&2
@@ -156,6 +156,8 @@ echo "image            $IMAGE:$TAG"
 echo "channel          $IMAGE:$CHANNEL"
 echo "base             $BASE"
 echo "RPM Fusion       Fedora $RPMFUSION_RELEASE"
+echo "kernel           $KERNEL (kind=$KERNEL_KIND)"
+echo "kernel image     ${KERNEL_IMAGE:-(base image)}"
 echo "driver           $DRIVER (kind=$DRIVER_KIND)"
 echo "desktop          $DESKTOP"
 echo "groups           ${DESKTOP_GROUPS:-(none)}"
@@ -230,7 +232,24 @@ CUR="$NEXT"
 
 stop_here repos
 
-# ---- 3. Driver --------------------------------------------------------------
+# ---- 3. Kernel --------------------------------------------------------------
+
+if [ "$KERNEL_KIND" = "ogc" ]; then
+  NEXT="$REGISTRY/kernel-$KERNEL:$TAG"
+
+  podman build \
+    --platform "$CONTAINER_PLATFORM" \
+    --build-arg "BASE=$CUR" \
+    --build-arg "KERNEL_IMAGE=$KERNEL_IMAGE" \
+    -t "$NEXT" \
+    -f stages/kernel.Containerfile .
+
+  CUR="$NEXT"
+fi
+
+stop_here kernel
+
+# ---- 4. Driver --------------------------------------------------------------
 
 if [ "$DRIVER_KIND" = "nvidia" ]; then
   NEXT="$REGISTRY/driver-$DRIVER:$TAG"
@@ -250,7 +269,7 @@ fi
 
 stop_here driver
 
-# ---- 4. Desktop -------------------------------------------------------------
+# ---- 5. Desktop -------------------------------------------------------------
 
 NEXT="$IMAGE:raw-$TAG"
 
@@ -268,7 +287,7 @@ CUR="$NEXT"
 
 stop_here desktop
 
-# ---- 5. Overlay -------------------------------------------------------------
+# ---- 6. Overlay -------------------------------------------------------------
 
 if [ -n "$OVERLAY_FILES" ]; then
   NEXT="$REGISTRY/overlay:$TAG"
@@ -282,7 +301,7 @@ if [ -n "$OVERLAY_FILES" ]; then
   CUR="$NEXT"
 fi
 
-# ---- 6. Chunkah (optional) --------------------------------------------------
+# ---- 7. Chunkah (optional) --------------------------------------------------
 
 FINAL="$CUR"
 

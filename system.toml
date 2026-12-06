@@ -3,6 +3,10 @@
 # Every machine is Fedora Rawhide:
 #   base = quay.io/fedora/fedora-bootc:rawhide
 #
+# The nvidia-legacy machines keep that base but replace its kernel with an OGC
+# LTS 6.18 kernel (catalog/kernels.toml): the closed 580 driver does not build
+# against the Rawhide 7.4 DRM API. Everything except the kernel still rolls.
+#
 # Naming follows the hardware, not the desktop version:
 #   fedora-atomic-<desktop>                  AMD / Intel (driver = none)
 #   fedora-atomic-<desktop>-nvidia-legacy    GTX 10xx / Pascal (nvidia-580, closed)
@@ -32,6 +36,7 @@ base = "quay.io/fedora/fedora-bootc:rawhide"
 channel = "rawhide"
 image = "fedora-atomic-kde-nvidia-legacy"
 driver = "nvidia-580"
+kernel = "ogc-lts"
 desktop = "kde"
 cuda = false
 
@@ -62,6 +67,7 @@ base = "quay.io/fedora/fedora-bootc:rawhide"
 channel = "rawhide"
 image = "fedora-atomic-gnome-nvidia-legacy"
 driver = "nvidia-580"
+kernel = "ogc-lts"
 desktop = "gnome"
 cuda = false
 
@@ -92,6 +98,7 @@ base = "quay.io/fedora/fedora-bootc:rawhide"
 channel = "rawhide"
 image = "fedora-atomic-sway-nvidia-legacy"
 driver = "nvidia-580"
+kernel = "ogc-lts"
 desktop = "sway"
 cuda = false
 
@@ -122,6 +129,7 @@ base = "quay.io/fedora/fedora-bootc:rawhide"
 channel = "rawhide"
 image = "fedora-atomic-budgie-nvidia-legacy"
 driver = "nvidia-580"
+kernel = "ogc-lts"
 desktop = "budgie"
 cuda = false
 
@@ -152,6 +160,7 @@ base = "quay.io/fedora/fedora-bootc:rawhide"
 channel = "rawhide"
 image = "fedora-atomic-cosmic-nvidia-legacy"
 driver = "nvidia-580"
+kernel = "ogc-lts"
 desktop = "cosmic"
 cuda = false
 

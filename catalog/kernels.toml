@@ -1,0 +1,20 @@
+# Kernel shelf: which kernel an assembled image boots.
+#
+# stock = the kernel that comes with the base image (Fedora Rawhide today).
+# ogc   = an Open Gaming Collective LTS kernel, pulled as a pinned rpm cache
+#         from an ublue akmods image.
+#
+# The NVIDIA 580 branch is the last one that supports Maxwell / Pascal / Volta,
+# and it does not build against the 7.4 DRM API (drm_fb_helper.h was moved into
+# the client library, drm_plane_funcs.reset was replaced). OGC LTS stays on the
+# 6.18 series, which 580 still builds against, and ublue keeps rebuilding 580
+# kmods for it. Only driver="nvidia-580" machines select it.
+
+[stock]
+kind = "stock"
+label = "Base image kernel (Fedora Rawhide)"
+
+[ogc-lts]
+kind = "ogc"
+label = "OGC LTS 6.18 kernel (kernel rpms from an ublue akmods image)"
+image = "ghcr.io/ublue-os/akmods:ogc-lts-45-6.18.64-ogc1.1.fc45.x86_64"

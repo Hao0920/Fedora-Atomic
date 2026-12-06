@@ -1,4 +1,4 @@
-# stage 3/5: NVIDIA driver block.
+# stage 4/6: NVIDIA driver block.
 
 ARG BASE
 FROM ${BASE}
@@ -43,7 +43,12 @@ RUN set -eux; \
     test -f "$initramfs"; \
     command -v dracut >/dev/null 2>&1; \
     command -v lsinitrd >/dev/null 2>&1; \
-    dnf5 -y --setopt=install_weak_deps=False install akmods kmodtool "kernel-devel-$kver"; \
+    dnf5 -y --setopt=install_weak_deps=False install akmods kmodtool; \
+    if rpm -q "kernel-devel-$kver" >/dev/null 2>&1; then \
+        echo "kernel-devel-$kver already installed (pinned kernel)"; \
+    else \
+        dnf5 -y --setopt=install_weak_deps=False install "kernel-devel-$kver"; \
+    fi; \
     getent passwd akmods >/dev/null || systemd-sysusers /usr/lib/sysusers.d/akmods.conf; \
     install -d /usr/lib/rpm/macros.d; \
     rm -f /usr/lib/rpm/macros.d/macros.nvidia-closed; \

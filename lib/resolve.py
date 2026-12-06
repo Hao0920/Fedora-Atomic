@@ -60,7 +60,7 @@ def valid_string_list(value):
     )
 
 
-def check(system, architectures, drivers, desktops, components):
+def check(system, architectures, drivers, desktops, components, kernels):
     """Validate every configured machine."""
 
     problems = []
@@ -221,6 +221,33 @@ def check(system, architectures, drivers, desktops, components):
                         f"{name}: cuda requires a valid driver cuda_package"
                     )
 
+        kernel_name = machine.get("kernel", "stock")
+        kernel = (
+            kernels.get(kernel_name)
+            if isinstance(kernel_name, str)
+            else None
+        )
+
+        if not isinstance(kernel, dict):
+            problems.append(
+                f"{name}: kernel={kernel_name!r} is not in "
+                "catalog/kernels.toml"
+            )
+        else:
+            kernel_kind = kernel.get("kind", "stock")
+
+            if kernel_kind not in ("stock", "ogc"):
+                problems.append(
+                    f"{name}: unsupported kernel kind {kernel_kind!r}"
+                )
+
+            if kernel_kind == "ogc" and not valid_image_reference(
+                kernel.get("image")
+            ):
+                problems.append(
+                    f"{name}: kernel {kernel_name!r} needs a valid image"
+                )
+
         desktop_name = machine.get("desktop")
         desktop = (
             desktops.get(desktop_name)
@@ -347,6 +374,7 @@ def main():
     drivers = load("catalog/drivers.toml")
     desktops = load("catalog/desktops.toml")
     components = load("catalog/components.toml")
+    kernels = load("catalog/kernels.toml")
 
     lines = check(
         system,
@@ -354,6 +382,7 @@ def main():
         drivers,
         desktops,
         components,
+        kernels,
     )
 
     if args.check:
@@ -362,7 +391,8 @@ def main():
             f"{len(architectures)} architecture(s), "
             f"{len(drivers)} driver(s), "
             f"{len(desktops)} desktop(s), "
-            f"{len(components)} component(s)"
+            f"{len(components)} component(s), "
+            f"{len(kernels)} kernel(s)"
         )
 
         for line in lines:
@@ -390,6 +420,7 @@ def main():
     architecture = architectures[machine["architecture"]]
     driver = drivers[machine["driver"]]
     desktop = desktops[machine["desktop"]]
+    kernel = kernels[machine.get("kernel", "stock")]
 
     owner = (
         args.owner
@@ -451,6 +482,9 @@ def main():
         "DESKTOP_REMOVE": " ".join(
             desktop.get("remove", [])
         ),
+        "KERNEL": machine.get("kernel", "stock"),
+        "KERNEL_KIND": kernel.get("kind", "stock"),
+        "KERNEL_IMAGE": kernel.get("image", ""),
         "DRIVER": machine["driver"],
         "DRIVER_KIND": kind,
         "DRIVER_AKMOD": driver.get("akmod", ""),
