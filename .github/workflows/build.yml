@@ -4,20 +4,33 @@ name: build
 on:
   workflow_dispatch:
     inputs:
-      machine:
-        description: "Machine profile"
+      desktop:
+        description: "Desktop, \"all\" builds every desktop"
         type: choice
         options:
-          - legacy
-          - modern
-          - amd-intel
-        default: modern
+          - all
+          - kde
+          - gnome
+          - sway
+          - budgie
+          - cosmic
+        default: all
+      variant:
+        description: "GPU variant, \"all\" builds the three image families"
+        type: choice
+        options:
+          - all
+          - generic
+          - nvidia
+          - nvidia-legacy
+        default: all
       stop_after:
         description: "Stop after this stage (all = finish the image)"
         type: choice
         options:
           - all
           - base
+          - repos
           - driver
           - desktop
         default: all
@@ -42,29 +55,77 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  build:
+  prepare:
+    name: prepare
     runs-on: ubuntu-24.04
-    timeout-minutes: 150
+    outputs:
+      machines: ${{ steps.list.outputs.machines }}
+      stop: ${{ steps.list.outputs.stop }}
+      push: ${{ steps.list.outputs.push }}
+      chunkah: ${{ steps.list.outputs.chunkah }}
+
+    steps:
+      - name: Resolve the machine matrix
+        id: list
+        shell: bash
+        env:
+          DESKTOP: ${{ github.event_name == 'workflow_dispatch' && inputs.desktop || 'all' }}
+          VARIANT: ${{ github.event_name == 'workflow_dispatch' && inputs.variant || 'all' }}
+          STOP: ${{ github.event_name == 'workflow_dispatch' && inputs.stop_after || 'all' }}
+          PUSH: ${{ github.event_name == 'workflow_dispatch' && inputs.push || 'false' }}
+          CHUNKAH: ${{ github.event_name == 'workflow_dispatch' && inputs.chunkah || 'false' }}
+        run: |
+          set -euo pipefail
+
+          desktops_all=(kde gnome sway budgie cosmic)
+          variants_all=(generic nvidia nvidia-legacy)
+
+          if [ "$DESKTOP" = "all" ]; then
+            desktops=("${desktops_all[@]}")
+          else
+            desktops=("$DESKTOP")
+          fi
+
+          if [ "$VARIANT" = "all" ]; then
+            variants=("${variants_all[@]}")
+          else
+            variants=("$VARIANT")
+          fi
+
+          list=()
+
+          for d in "${desktops[@]}"; do
+            for v in "${variants[@]}"; do
+              if [ "$v" = "generic" ]; then
+                list+=("\"$d\"")
+              else
+                list+=("\"$d-$v\"")
+              fi
+            done
+          done
+
+          machines="[$(IFS=,; echo "${list[*]}")]"
+
+          echo "machines=$machines" >> "$GITHUB_OUTPUT"
+          echo "stop=$STOP" >> "$GITHUB_OUTPUT"
+          echo "push=$PUSH" >> "$GITHUB_OUTPUT"
+          echo "chunkah=$CHUNKAH" >> "$GITHUB_OUTPUT"
+          echo "building: $machines"
+
+  build:
+    name: build (${{ matrix.machine }})
+    needs: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: ${{ fromJSON(needs.prepare.outputs.machines) }}
 
     steps:
       - name: Checkout
         uses: actions/checkout@v5
-
-      - name: Resolve run options
-        id: opts
-        shell: bash
-        run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            echo "machine=${{ inputs.machine }}" >> "$GITHUB_OUTPUT"
-            echo "stop=${{ inputs.stop_after }}" >> "$GITHUB_OUTPUT"
-            echo "push=${{ inputs.push }}" >> "$GITHUB_OUTPUT"
-            echo "chunkah=${{ inputs.chunkah }}" >> "$GITHUB_OUTPUT"
-          else
-            echo "machine=modern" >> "$GITHUB_OUTPUT"
-            echo "stop=all" >> "$GITHUB_OUTPUT"
-            echo "push=false" >> "$GITHUB_OUTPUT"
-            echo "chunkah=false" >> "$GITHUB_OUTPUT"
-          fi
 
       - name: Free disk space
         run: |
@@ -107,7 +168,7 @@ jobs:
           podman --version
 
       - name: Log in to ghcr.io
-        if: steps.opts.outputs.push == 'true'
+        if: needs.prepare.outputs.push == 'true'
         run: |
           echo "${{ github.token }}" |
             podman login ghcr.io \
@@ -117,7 +178,7 @@ jobs:
       - name: Validate configuration
         env:
           OWNER: ${{ github.repository_owner }}
-          MACHINE: ${{ steps.opts.outputs.machine }}
+          MACHINE: ${{ matrix.machine }}
         run: |
           python3 lib/resolve.py --check
           bash build.sh --owner "$OWNER" --machine "$MACHINE" --dry-run
@@ -125,10 +186,10 @@ jobs:
       - name: Assemble
         env:
           OWNER: ${{ github.repository_owner }}
-          MACHINE: ${{ steps.opts.outputs.machine }}
-          STOP: ${{ steps.opts.outputs.stop }}
-          PUSH: ${{ steps.opts.outputs.push }}
-          CHUNKAH: ${{ steps.opts.outputs.chunkah }}
+          MACHINE: ${{ matrix.machine }}
+          STOP: ${{ needs.prepare.outputs.stop }}
+          PUSH: ${{ needs.prepare.outputs.push }}
+          CHUNKAH: ${{ needs.prepare.outputs.chunkah }}
         run: |
           set -euo pipefail
 
@@ -147,14 +208,14 @@ jobs:
             args+=(--chunkah)
           fi
 
-          bash build.sh "${args[@]}" 2>&1 | tee build.log
+          bash build.sh "${args[@]}" 2>&1 | tee "build-$MACHINE.log"
 
       - name: Keep build logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: build-log-${{ github.run_id }}
-          path: build.log
+          name: build-log-${{ matrix.machine }}-${{ github.run_id }}
+          path: build-${{ matrix.machine }}.log
           if-no-files-found: ignore
           retention-days: 7
 
