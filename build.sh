@@ -13,7 +13,7 @@ Usage: bash build.sh [options]
   --owner NAME         registry owner
   --push               push TAG and move the configured channel tag
   --dry-run            print the resolved assembly and exit
-  --stop-after STAGE   base | repos | kernel | driver | desktop
+  --stop-after STAGE   base | repos | kernel | driver | desktop | rime
   --chunkah            split the final image into rpm-level layers
 
 Environment:
@@ -73,9 +73,9 @@ while [ $# -gt 0 ]; do
 done
 
 case "${STOP_AFTER:-all}" in
-  all|base|repos|kernel|driver|desktop) ;;
+  all|base|repos|kernel|driver|desktop|rime) ;;
   *)
-    echo "--stop-after accepts base, repos, kernel, driver or desktop" >&2
+    echo "--stop-after accepts base, repos, kernel, driver, desktop or rime" >&2
     exit 2
     ;;
 esac
@@ -287,7 +287,21 @@ CUR="$NEXT"
 
 stop_here desktop
 
-# ---- 6. Overlay -------------------------------------------------------------
+# ---- 6. Rime ----------------------------------------------------------------
+
+NEXT="$REGISTRY/rime:$TAG"
+
+podman build \
+  --platform "$CONTAINER_PLATFORM" \
+  --build-arg "BASE=$CUR" \
+  -t "$NEXT" \
+  -f stages/rime.Containerfile .
+
+CUR="$NEXT"
+
+stop_here rime
+
+# ---- 7. Overlay -------------------------------------------------------------
 
 if [ -n "$OVERLAY_FILES" ]; then
   NEXT="$REGISTRY/overlay:$TAG"
@@ -301,7 +315,7 @@ if [ -n "$OVERLAY_FILES" ]; then
   CUR="$NEXT"
 fi
 
-# ---- 7. Chunkah (optional) --------------------------------------------------
+# ---- 8. Chunkah (optional) --------------------------------------------------
 
 FINAL="$CUR"
 
