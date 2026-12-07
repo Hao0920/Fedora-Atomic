@@ -41,6 +41,8 @@ RUN set -eux; \
       -o "$RIME_DIR/wanxiang-lts-zh-hans.gram" "$WANXIANG_URL"; \
     dnf5 -y remove --no-autoremove unzip; \
     dnf5 -y clean all; \
+    rm -f /var/log/dnf5.log* /var/log/dnf.log* /var/log/hawkey.log* \
+      /var/log/akmods/akmods.log*; \
     rm -rf /tmp/* /var/tmp/* /var/cache/* /var/lib/dnf
 
 # ---- 万象语言模型 patch ----------------------------------------------------
