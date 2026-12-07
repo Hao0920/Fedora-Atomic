@@ -116,3 +116,33 @@ packages = [
   "vulkan-tools",
   "gamemode",
 ]
+
+# ---- Fedora Atomic base layer -------------------------------------------
+# The part of Fedora's base-atomic manifest that the five Atomic Desktops name
+# explicitly and that a fedora-bootc base does not already ship. Checked against
+# the running rawhide image on 2026-12-08 with rpm -q; only names that came back
+# missing are listed here.
+#
+# Deliberately not listed, with the reason:
+#   grub2-efi-ia32, shim-ia32   - 32-bit EFI support; this hardware is x86_64
+#                                UEFI and already has shim-x64.
+#   kernel-modules-extra        - upstream adds it for its stock kernel; this
+#                                image pins an OGC 6.18 kernel, and installing
+#                                rawhide's extra modules would drag a second
+#                                kernel in with them.
+#   pam_afs_session             - AFS/Kerberos session, no use on this machine.
+[fedora-atomic-base]
+packages = [
+  "buildah",
+  "c2esp",
+  "dymo-cups-drivers",
+  "printer-driver-brlaser",
+  "ptouch-driver",
+  "splix",
+  "gamemode",
+  "git-core-doc",
+  "gnupg2-scdaemon",
+  "mobile-broadband-provider-info",
+  "systemd-container",
+  "wireguard-tools",
+]
