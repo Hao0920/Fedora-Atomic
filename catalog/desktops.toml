@@ -28,8 +28,16 @@
 #     Plasma session with no browser and none of the KDE applications. Those
 #     three are added to [kde] as ordinary group ids.
 #   * packages = upstream's explicit additions, plus the input-method packages
-#     (see [kde]: Fedora ships ibus, this image runs fcitx5) and the two KDE
-#     applications that sit outside @kde-apps. Nothing hand-picked beyond that.
+#     and the two KDE applications that sit outside @kde-apps. Nothing
+#     hand-picked beyond that.
+#
+#     Input method, same on all five desktops: fcitx5 + fcitx5-rime. Fedora's
+#     own input-methods group carries ibus and no fcitx5, so every name below is
+#     written out. The Rime data baked into the image is 白霜拼音 (rime-frost)
+#     plus the 万象 LTS language model; it is staged by stages/rime.Containerfile.
+#     librime-octagram is the plugin that reads the .gram model, librime-lua the
+#     one 白霜's lua filters need. kcm-fcitx5 stays KDE-only: it links Plasma's
+#     KCM framework and would drag Plasma libraries into the other four.
 #   * components = the shared shelf that every desktop enables here:
 #     fedora-atomic-base (catalog/components.toml) carries the part of Fedora's
 #     base-atomic manifest that a fedora-bootc base does not already ship.
@@ -65,7 +73,8 @@ groups = [
 ]
 packages = [
   "fcitx5", "fcitx5-autostart", "fcitx5-chinese-addons", "fcitx5-configtool",
-  "fcitx5-gtk", "fcitx5-qt", "kcm-fcitx5",
+  "fcitx5-gtk", "fcitx5-qt", "fcitx5-rime", "librime-lua", "librime-octagram",
+  "kcm-fcitx5",
   "kate", "gwenview",
   "plasma-welcome-fedora", "plasma-keyboard", "kamera", "gdb",
   "vulkan-tools", "xdpyinfo", "plasma-discover-flatpak",
@@ -97,9 +106,11 @@ groups = [
 ]
 packages = [
   "openssl", "papers-previewer", "papers-thumbnailer",
+  "fcitx5", "fcitx5-autostart", "fcitx5-chinese-addons", "fcitx5-configtool",
+  "fcitx5-gtk", "fcitx5-qt", "fcitx5-rime", "librime-lua", "librime-octagram",
 ]
 components = ["fedora-atomic-base"]
-remove = []
+remove = ["ibus"]
 
 [sway]
 # sway-desktop-environment + Sway Atomic manifest. Upstream names 26 packages
@@ -122,9 +133,11 @@ packages = [
   "fedora-bookmarks", "fedora-chromium-config", "fedora-flathub-remote",
   "fedora-workstation-backgrounds", "fedora-workstation-repositories",
   "toolbox", "flatpak",
+  "fcitx5", "fcitx5-autostart", "fcitx5-chinese-addons", "fcitx5-configtool",
+  "fcitx5-gtk", "fcitx5-qt", "fcitx5-rime", "librime-lua", "librime-octagram",
 ]
 components = ["fedora-atomic-base"]
-remove = []
+remove = ["ibus"]
 
 [budgie]
 # budgie-desktop-environment + Budgie Atomic manifest.
@@ -138,12 +151,17 @@ groups = [
 ]
 packages = [
   "plasma-discover-flatpak",
+  "fcitx5", "fcitx5-autostart", "fcitx5-chinese-addons", "fcitx5-configtool",
+  "fcitx5-gtk", "fcitx5-qt", "fcitx5-rime", "librime-lua", "librime-octagram",
 ]
 components = ["fedora-atomic-base"]
 # Same Discover story as KDE, and the same names budgie-atomic-common.yaml
 # excludes; that manifest also excludes gnome-software, since Budgie uses
-# Discover, and this environment does not pull it in anyway.
+# Discover, and this environment does not pull it in anyway. ibus comes with
+# @input-methods in principle; it is named here so a future comps change cannot
+# quietly bring it back next to fcitx5.
 remove = [
+  "ibus",
   "plasma-discover-packagekit",
   "plasma-discover-offline-updates",
 ]
@@ -161,9 +179,11 @@ packages = [
   "xdg-desktop-portal-gtk",
   "fedora-chromium-config", "fedora-flathub-remote",
   "fedora-workstation-backgrounds", "fedora-workstation-repositories",
+  "fcitx5", "fcitx5-autostart", "fcitx5-chinese-addons", "fcitx5-configtool",
+  "fcitx5-gtk", "fcitx5-qt", "fcitx5-rime", "librime-lua", "librime-octagram",
 ]
 components = ["fedora-atomic-base"]
-remove = []
+remove = ["ibus"]
 
 # ---- Environment options, NOT installed -----------------------------------
 # Kept here so a later "add one thing" step has the exact Fedora vocabulary:
