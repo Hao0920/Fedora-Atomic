@@ -21,7 +21,8 @@ ARG REMOVE
 # session arrives exactly that way, and turning them off is a size decision
 # this stage deliberately does not make yet.
 #
-# @input-methods is installed as Fedora ships it, engines included.
+# Input method comes from the image's own package list, not from a comps
+# group: @input-methods carries ibus and no fcitx5, and this image runs fcitx5.
 RUN set -eux; \
     if [ -z "$GROUPS" ] && [ -z "$PACKAGES" ]; then \
       echo "No desktop groups or packages specified" >&2; \
