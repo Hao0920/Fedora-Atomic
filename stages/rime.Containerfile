@@ -14,9 +14,16 @@
 # same for all 15 machines, so it becomes one layer the registry stores once,
 # not once per desktop.
 #
-# Sources, checked 2026-12-08:
-#   白霜拼音   rime-frost-schemas.zip     43 MB -> 110 MB, 169 files, flat layout
-#   万象模型   wanxiang-lts-zh-hans.gram  382 MB, 万象 official LTS release
+# Sources, deliberately rolling - upstream releases are followed on every build:
+#   白霜拼音   rime-frost latest          rime-frost-schemas.zip   43 MB -> 110 MB
+#   万象模型   rime-wanxiang-data LTS      wanxiang-lts-zh-hans.gram  382 MB
+#
+# The 万象 URL must name the LTS tag explicitly: latest points at dict-nightly,
+# which does not carry this .gram (404), so latest/download cannot be used here.
+#
+# Nothing is pinned to a hash on purpose. The RUN prints both sha256 sums into
+# the build log, so any image can still be traced back to the exact bytes it was
+# built from, without freezing the content.
 #
 # How librime picks a *.custom.yaml up: every schema gets <schema_id>.custom
 # auto-patched in (src/rime/config/auto_patch_config_plugin.cc), so one small
@@ -35,10 +42,12 @@ RUN set -eux; \
     mkdir -p "$RIME_DIR"; \
     curl -fL --retry 5 --retry-delay 5 --max-time 600 \
       -o /tmp/rime-schemas.zip "$RIME_FROST_URL"; \
+    sha256sum /tmp/rime-schemas.zip; \
     unzip -q -o /tmp/rime-schemas.zip -d "$RIME_DIR"; \
     rm -f /tmp/rime-schemas.zip; \
     curl -fL --retry 5 --retry-delay 5 --max-time 1800 \
       -o "$RIME_DIR/wanxiang-lts-zh-hans.gram" "$WANXIANG_URL"; \
+    sha256sum "$RIME_DIR/wanxiang-lts-zh-hans.gram"; \
     dnf5 -y remove --no-autoremove unzip; \
     dnf5 -y clean all; \
     rm -f /var/log/dnf5.log* /var/log/dnf.log* /var/log/hawkey.log* \
