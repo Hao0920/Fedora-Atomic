@@ -13,6 +13,15 @@
 #   * groups = the environment's grouplist, exactly. Environment "options" are
 #     by definition not installed, so they stay out (they are listed at the
 #     bottom of this file for reference).
+#
+#     One deliberate exception, [kde]: kde-desktop-environment leaves firefox
+#     and kde-apps among its options, so a verbatim copy produces a Plasma
+#     session with no browser and none of the KDE applications - while
+#     workstation-product-environment (gnome) carries both in its grouplist.
+#     An image like that reads as a broken desktop, not as a minimal one, so
+#     firefox, kde-apps and libreoffice are added to [kde] explicitly. They are
+#     ordinary comps group ids, not hand-picked packages: the same names dnf
+#     installs for the KDE Spin plus its "everything" install.
 #   * packages = [] and components = []: a desktop must install what Fedora
 #     installs for that desktop and nothing else. catalog/components.toml is a
 #     separate shelf, switched on per desktop only when a machine needs it.
@@ -25,11 +34,15 @@
 # Flatpak preinstallation becomes part of the overlay.
 
 [kde]
-# kde-desktop-environment
+# kde-desktop-environment, plus the three options a KDE install is expected to
+# have (browser, application suite, office suite). Without them the image boots
+# into a Plasma shell with no browser and no Kate/Gwenview/Ark/Okular - see the
+# exception note above.
 groups = [
   "base-graphical", "core", "desktop-accessibility", "dial-up", "fonts",
   "guest-desktop-agents", "hardware-support", "input-methods", "kde-desktop",
   "multimedia", "networkmanager-submodules", "printing", "standard",
+  "firefox", "kde-apps", "libreoffice",
 ]
 packages = []
 components = []
