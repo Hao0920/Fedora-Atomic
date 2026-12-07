@@ -1,12 +1,11 @@
-# stage 4/5: desktop only.
+# stage 5/6: desktop only.
 #
-# The desktop comes from catalog/desktops.toml, whose group list is copied
-# verbatim from the desktop's own comps environment - the same definition
-# Fedora composes the Spin and the atomic image from. Nothing is added on top:
-# no hand-picked packages, no component shelf, nothing removed.
-#
-# catalog/components.toml (codecs, CLI, virtualisation, extras) stays empty
-# until the plain desktops are proven on hardware.
+# What goes into the image is decided in catalog/desktops.toml, and it comes
+# from two places that are kept apart there: the comps environment of the
+# desktop itself, and the packages Fedora names on top of comps for its five
+# Atomic Desktops. catalog/components.toml adds one shared shelf,
+# fedora-atomic-base: the part of Fedora's base-atomic manifest that a
+# fedora-bootc base does not already ship.
 
 ARG BASE
 FROM ${BASE}
@@ -21,6 +20,15 @@ ARG REMOVE
 # session arrives exactly that way, and turning them off is a size decision
 # this stage deliberately does not make yet.
 #
+# Kernel packages are excluded on purpose. No comps group carries them today
+# (checked against the rawhide comps: core, standard, kde-desktop,
+# workstation-product and gnome-desktop all come back without a single kernel
+# entry), but a weak dependency somewhere down the tree could still pull a
+# newer kernel in, and this image pins its kernel earlier in the chain - on
+# nvidia-legacy machines that is an OGC 6.18 kernel with an akmod built
+# against it. One stray kernel is enough to break that pairing, so the names
+# are excluded rather than trusted.
+#
 # Input method comes from the image's own package list, not from a comps
 # group: @input-methods carries ibus and no fcitx5, and this image runs fcitx5.
 RUN set -eux; \
@@ -28,7 +36,9 @@ RUN set -eux; \
       echo "No desktop groups or packages specified" >&2; \
       exit 1; \
     fi; \
-    dnf5 -y install $GROUPS $PACKAGES $COMPONENT_PACKAGES; \
+    dnf5 -y \
+      --exclude=kernel,kernel-core,kernel-modules,kernel-modules-core,kernel-modules-extra,kernel-devel,kernel-devel-matched,kernel-tools,kernel-tools-libs \
+      install $GROUPS $PACKAGES $COMPONENT_PACKAGES; \
     dnf5 -y clean all
 
 # ---- 2. Remove ------------------------------------------------------------
