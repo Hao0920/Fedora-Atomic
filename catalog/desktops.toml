@@ -34,19 +34,30 @@
 # Flatpak preinstallation becomes part of the overlay.
 
 [kde]
-# kde-desktop-environment, plus the three options a KDE install is expected to
-# have (browser, application suite, office suite). Without them the image boots
-# into a Plasma shell with no browser and no Kate/Gwenview/Ark/Okular - see the
-# exception note above.
+# kde-desktop-environment, with two deliberate changes:
+#
+#   * firefox / kde-apps / libreoffice are added - a Plasma session with no
+#     browser and no KDE applications reads as broken, not as minimal.
+#   * input-methods is dropped and replaced by fcitx5. That group is 46 entries
+#     of ibus engines plus the dead fcitx4, scim and uim, and it contains no
+#     fcitx5 at all; kde-desktop itself requires neither ibus nor imsettings,
+#     so the group is the only thing that puts ibus on this image, and nothing
+#     else wants it. fcitx5 is named explicitly instead, with kcm-fcitx5 so it
+#     shows up in System Settings.
 groups = [
   "base-graphical", "core", "desktop-accessibility", "dial-up", "fonts",
-  "guest-desktop-agents", "hardware-support", "input-methods", "kde-desktop",
+  "guest-desktop-agents", "hardware-support", "kde-desktop",
   "multimedia", "networkmanager-submodules", "printing", "standard",
   "firefox", "kde-apps", "libreoffice",
 ]
-packages = []
+packages = [
+  "fcitx5", "fcitx5-autostart", "fcitx5-chinese-addons", "fcitx5-configtool",
+  "fcitx5-gtk", "fcitx5-qt", "kcm-fcitx5",
+]
 components = []
-remove = []
+# Weak dependencies are left on in the desktop stage, so ibus may still come
+# back through one of them: take it out again if it does.
+remove = ["ibus"]
 
 [gnome]
 # workstation-product-environment
