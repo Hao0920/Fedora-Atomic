@@ -1,0 +1,16 @@
+# Kernel arguments the NVIDIA machines need to bring up KMS and to survive
+# suspend/resume without a corrupted framebuffer.
+#
+# This file lives in stages/driver/files/, so it only reaches the images that
+# actually run a stage driver=nvidia. The driver=none images (AMD / Intel /
+# virtualised) do not get these arguments at all: the parameters belong to
+# modules those images never load.
+#
+# Written through bootc's kargs.d so a fresh install gets them without anyone
+# typing them into grubby. Machines that already carry these arguments (e.g.
+# upgraded from an older rpm-ostree install) keep a single copy.
+kargs = [
+  "nvidia-drm.modeset=1",
+  "nvidia-drm.fbdev=1",
+  "nvidia.NVreg_PreserveVideoMemoryAllocations=1",
+]
