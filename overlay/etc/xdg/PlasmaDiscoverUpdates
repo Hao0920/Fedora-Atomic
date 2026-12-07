@@ -1,0 +1,13 @@
+# Discover: update Flatpaks unattended, once a week.
+#
+# Copied from the Kinoite manifest upstream, kinoite-shared.yaml (postprocess):
+# https://gitlab.com/fedora/ostree/ci-test/-/blob/main/kinoite-shared.yaml
+#
+# It lives in /etc/xdg because that is the only directory Discover looks in for
+# this file (Qt's generic config location on Fedora is /etc/xdg), so the usual
+# "prefer /usr/lib" rule does not apply here. bootc treats /etc three-way on the
+# first upgrade: this file is new, so it is carried over as-is.
+
+[Global]
+UseUnattendedUpdates=true
+RequiredNotificationInterval=604800
