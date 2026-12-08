@@ -1,236 +1,387 @@
-# stage: the custom layer, on top of an official desktop image.
+#!/usr/bin/env bash
+# Assemble one machine on top of a composed desktop.
 #
-# The base here is an official Fedora desktop image (kinoite / silverblue /
-# sway-atomic / budgie-atomic / cosmic-atomic). The official package set and all
-# fifteen ci-test postprocess steps are already inside it, so this stage is the
-# whole of step two and nothing else:
+# Step one is not this script. It runs in .github/workflows/build.yml: the
+# official atomic-desktops/config manifest is cloned, this repo's delta is
+# expanded into it, and `podman build` produces the desktop FROM
+# quay.io/fedora/fedora-bootc. That product already contains the official
+# package set and the official postprocess steps, has ibus excluded while the
+# transaction is solved with fcitx5 in its place, and leaves the rime
+# dictionaries to the rime stage below.
 #
-#   1  drop the desktop identity package (fedora-release-<variant>);
-#      on these images /usr/lib/os-release is owned by that package, so the file
-#      is rebuilt from a copy taken before the removal, with VARIANT,
-#      VARIANT_ID, VERSION and PRETTY_NAME reading "Fedora Atomic" instead of
-#      the desktop's own name. fedora-release-common itself stays installed
-#   2  input method, two branches:
-#        fcitx5    (kinoite / sway-atomic / budgie-atomic / cosmic-atomic)
-#                  remove ibus*, install fcitx5 + the rime bridge
-#        ibus-rime (silverblue)
-#                  keep ibus (gnome-shell depends on it), remove only the
-#                  Chinese engines it ships, install ibus-rime
-#   3  replace the official kernel with an OGC kernel from ublue akmods
-#   4  rebuild the initramfs for the kernel that actually landed
+# Step two is this script: pull the composed desktop, then repos -> custom ->
+# driver -> rime -> overlay -> lint. Only what a manifest cannot express lives
+# in that chain, chiefly the OGC kernel swap.
 #
-# Both rime bridges read /usr/share/rime-data, where stages/rime.Containerfile
-# puts 白霜 and 万象, so one copy of the dictionaries serves both.
+# Reference: bootc-initramfs(7) "Managing the initramfs after installation",
+# bootc-compatible-images(7), bootc-bootloaders(7), bootc-package-managers(7).
+set -euo pipefail
+
+cd "$(dirname "$0")"
+
+usage() {
+  cat <<'EOF'
+Usage: bash build.sh [options]
+
+  --machine NAME       machine block from machines.toml
+  --tag TAG            image tag (default: UTC+8 date + short git sha)
+  --owner NAME         registry owner
+  --compose-tag TAG    tag of the composed desktop to build on (default: --tag)
+  --stop-after STAGE   repos | custom | driver | rime | overlay
+  --push               push TAG and move the channel tag
+  --dry-run            print the resolved assembly and exit
+  --chunkah            split the final image into rpm-level layers
+
+Environment:
+  BASE                 override the machine's base image (skips pulling the
+                       composed desktop)
+  COMPOSE_REGISTRY     registry holding the composed desktops (default ghcr.io/<owner>)
+  CHUNKAH_IMAGE        image that provides the chunkah binary
+EOF
+}
+
+BASE_OVERRIDE="${BASE:-}"
+COMPOSE_REGISTRY="${COMPOSE_REGISTRY:-}"
+CHUNKAH_IMAGE="${CHUNKAH_IMAGE:-quay.io/fedora/fedora-bootc:latest}"
+
+MACHINE=""
+TAG=""
+OWNER=""
+COMPOSE_TAG=""
+PUSH=0
+DRY=0
+STOP_AFTER=""
+CHUNKAH=0
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --machine)      MACHINE="${2:?--machine needs a value}"; shift 2 ;;
+    --tag)          TAG="${2:?--tag needs a value}"; shift 2 ;;
+    --owner)        OWNER="${2:?--owner needs a value}"; shift 2 ;;
+    --compose-tag)  COMPOSE_TAG="${2:?--compose-tag needs a value}"; shift 2 ;;
+    --stop-after)   STOP_AFTER="${2:?--stop-after needs a value}"; shift 2 ;;
+    --push)         PUSH=1; shift ;;
+    --dry-run)      DRY=1; shift ;;
+    --chunkah)      CHUNKAH=1; shift ;;
+    -h|--help)      usage; exit 0 ;;
+    *)              echo "unknown option: $1" >&2; exit 2 ;;
+  esac
+done
+
+case "${STOP_AFTER:-all}" in
+  all|repos|custom|driver|rime|overlay) ;;
+  *) echo "--stop-after accepts repos, custom, driver, rime or overlay" >&2; exit 2 ;;
+esac
+
+# ---- Resolve the machine ---------------------------------------------------
+
+RESOLVE_ARGS=()
+[ -n "$MACHINE" ] && RESOLVE_ARGS+=(--machine "$MACHINE")
+[ -n "$OWNER" ] && RESOLVE_ARGS+=(--owner "$OWNER")
+
+RESOLVED_FILE="$(mktemp)"
+trap 'rm -f "$RESOLVED_FILE"' EXIT
+
+if ! python3 lib/machines.py "${RESOLVE_ARGS[@]}" --format nul > "$RESOLVED_FILE"; then
+  exit 1
+fi
+
+while IFS= read -r -d '' key && IFS= read -r -d '' value; do
+  case "$key" in
+    MACHINE|OWNER|IMAGE|IMAGE_NAME|VARIANT|KERNEL_KIND|DRIVER|DRIVER_KIND|DRIVER_AKMOD|DRIVER_PKGS|DRIVER_FIRMWARE|DRIVER_CLOSED|IME|CHANNEL) ;;
+    *) echo "unexpected resolver key: $key" >&2; exit 1 ;;
+  esac
+  printf -v "$key" '%s' "$value"
+done < "$RESOLVED_FILE"
+
+rm -f "$RESOLVED_FILE"
+trap - EXIT
+
+: "${IMAGE:?resolver did not provide IMAGE}"
+: "${CHANNEL:?resolver did not provide CHANNEL}"
+: "${KERNEL_KIND:?resolver did not provide KERNEL_KIND}"
+: "${VARIANT:?resolver did not provide VARIANT}"
+
+CONTAINER_PLATFORM="${CONTAINER_PLATFORM:-linux/amd64}"
+REGISTRY="ghcr.io/$OWNER"
+[ -n "$COMPOSE_REGISTRY" ] || COMPOSE_REGISTRY="$REGISTRY"
+
+[ -n "$TAG" ] || TAG="$(TZ=Asia/Shanghai date +%Y%m%d)-$(git rev-parse --short HEAD 2>/dev/null || echo dev)"
+[ -n "$COMPOSE_TAG" ] || COMPOSE_TAG="$TAG"
+
+# The composed desktop for this variant. The variant string is exactly the name
+# of the manifest file, so compose/patch/<variant>.local.yaml and this reference
+# cannot drift apart.
+COMPOSE_IMAGE="$COMPOSE_REGISTRY/fedora-atomic-compose-$VARIANT:$COMPOSE_TAG"
+if [ -n "$BASE_OVERRIDE" ]; then
+  COMPOSE_IMAGE="$BASE_OVERRIDE"
+fi
+
+# ---- Kernel tag ------------------------------------------------------------
+# OGC publishes ogc-<RELEASEVER> and ogc-lts-<RELEASEVER>, where RELEASEVER is
+# the Fedora release the akmods image was built for. There is no version-free
+# tag, so the release comes from the composed desktop itself.
 #
-# Reference: bootc-initramfs(7) - a derived image may replace the kernel and
-# regenerate the initramfs, but the image must hold exactly one kernel and
-# dracut must be told the kernel version explicitly. bootc-compatible-images(7)
-# - no content under /boot. bootc-package-managers(7) - dnf at build time.
+# Holding back a release is the compose job's decision, not this script's: it
+# picks the release before cloning the manifest. By the time an image reaches
+# here the kernel for its release either exists or the build has to stop,
+# because a newer userspace on an older kernel is the one combination that must
+# never be published.
 
-ARG BASE
-ARG KERNEL_IMAGE
-ARG DESKTOP_RELEASE
-ARG DESKTOP_VARIANT
-ARG IME=fcitx5
+ogc_repo="ghcr.io/ublue-os/akmods"
 
-FROM ${KERNEL_IMAGE} AS kernel-cache
-FROM ${BASE}
+manifest_exists() {
+  podman manifest inspect "$1" >/dev/null 2>&1
+}
 
-# Re-declare the stage-local arguments. An ARG written before the first FROM
-# lives outside every stage and is invisible to RUN (dockerfile(1), "Understand
-# how ARG and FROM interact"); the --build-arg values still arrive, they just
-# have no name to bind to. BASE and KERNEL_IMAGE stay out: they are only read by
-# FROM, where the global form is the correct one.
-ARG DESKTOP_RELEASE
-ARG DESKTOP_VARIANT
-ARG IME=fcitx5
-
-COPY --from=kernel-cache /kernel-rpms /tmp/kernel-rpms
-
-# First-login input method setup: the same script serves both branches, with
-# __IME__ replaced below.
-COPY stages/custom/files/im-default.sh /usr/libexec/im-default.sh
-COPY stages/custom/files/fcitx5-profile /usr/libexec/fcitx5-profile
-COPY stages/custom/files/00-im-default.desktop /etc/xdg/autostart/00-im-default.desktop
-
-RUN set -eux; \
-    # 1 - identity package only. --nodeps because it is a leaf: removing it
-    # must not take fedora-release-common with it. ci-test installs
-    # fedora-release-<variant> but no fedora-release-identity-<variant>, so the
-    # second name is here only in case a compose starts shipping it.
-    #
-    # On the official desktop image /usr/lib/os-release is owned by the
-    # identity package: rpm -e takes the file with it, dnf5 is then left without
-    # a VERSION_ID, and bootc api reads the same file. Copy the content out
-    # first, and after the removal rebuild it from that copy, keeping every
-    # field the base shipped except the desktop identity.
-    if [ -e /usr/lib/os-release ]; then cp -L /usr/lib/os-release /tmp/os-release.base; fi; \
-    for p in "fedora-release-${DESKTOP_RELEASE}" \
-             "fedora-release-identity-${DESKTOP_RELEASE}"; do \
-        if rpm -q "$p" >/dev/null 2>&1; then \
-            rpm -e --nodeps "$p"; \
-            echo "removed $p"; \
-        else \
-            echo "not present: $p"; \
-        fi; \
-    done; \
-    if [ ! -s /usr/lib/os-release ]; then \
-        test -s /tmp/os-release.base; \
-        ver="$(awk -F= '/^VERSION_ID=/{gsub(/"/, "", $2); print $2}' /tmp/os-release.base | head -1)"; \
-        test -n "$ver"; \
-        awk -v ver="$ver" ' \
-            /^VERSION=/     { sub(/\(.*\)/, "(Atomic)"); print; next } \
-            /^VARIANT=/     { print "VARIANT=\"Fedora Atomic\""; next } \
-            /^VARIANT_ID=/  { print "VARIANT_ID=\"atomic\""; next } \
-            /^PRETTY_NAME=/ { print "PRETTY_NAME=\"Fedora Linux " ver " (Atomic)\""; next } \
-                            { print } \
-        ' /tmp/os-release.base > /usr/lib/os-release; \
-        grep -q '^VARIANT=' /usr/lib/os-release || printf 'VARIANT="Fedora Atomic"\n' >> /usr/lib/os-release; \
-        grep -q '^VARIANT_ID=' /usr/lib/os-release || printf 'VARIANT_ID="atomic"\n' >> /usr/lib/os-release; \
-        install -d /etc; \
-        ln -sfn ../usr/lib/os-release /etc/os-release; \
-        rm -f /tmp/os-release.base; \
-        echo "os-release rebuilt: $(grep '^PRETTY_NAME' /usr/lib/os-release)"; \
-    fi; \
-    test -s /usr/lib/os-release; \
-    grep -q '^ID=fedora' /usr/lib/os-release; \
-    # bootc-bootloaders(7): bootc recognises bootupd only when the image carries
-    # the metadata bootupctl writes to /usr/lib/bootupd/updates. An image with
-    # bootupd but without this payload makes bootc fall back to systemd-boot,
-    # where --bootloader grub cannot install GRUB. The official desktop image
-    # ships it; fail loudly if that ever changes instead of producing a
-    # machine that cannot install a bootloader.
-    test -s /usr/lib/bootupd/updates/EFI.json; \
-    grep -q 'grub2' /usr/lib/bootupd/updates/EFI.json
-
-RUN set -eux; \
-    # 2 - input method. silverblue keeps ibus itself; only the Chinese engines
-    # it ships are replaced by rime.
-    case "$IME" in \
-      ibus-rime) \
-        for p in ibus-libpinyin ibus-chewing ibus-libzhuyin ibus-table-chinese; do \
-            if rpm -q "$p" >/dev/null 2>&1; then \
-                rpm -e --nodeps "$p"; \
-            fi; \
-        done; \
-        dnf5 -y --setopt=install_weak_deps=False install \
-            ibus-rime librime-lua librime-octagram ;; \
-      fcitx5) \
-        # Not every desktop ships ibus (budgie and cosmic may carry none), and
-        # dnf5 treats an empty glob as an error; only call remove when rpm
-        # actually lists a match, so a missing ibus is a no-op, not a failure.
-        if rpm -qa 'ibus*' | grep -q .; then \
-            dnf5 -y remove 'ibus*' || { echo "ibus removal blocked by a dependency" >&2; exit 1; }; \
-        else \
-            echo "no ibus packages in this image"; \
-        fi; \
-        pkgs='fcitx5 fcitx5-autostart fcitx5-chinese-addons fcitx5-configtool \
-              fcitx5-gtk fcitx5-qt fcitx5-rime librime-lua librime-octagram'; \
-        if [ "$DESKTOP_VARIANT" = "kinoite" ]; then \
-            pkgs="$pkgs kcm-fcitx5"; \
-        fi; \
-        dnf5 -y --setopt=install_weak_deps=False install $pkgs ;; \
-      *) echo "IME must be fcitx5 or ibus-rime" >&2; exit 1 ;; \
-    esac; \
-    dnf5 -y clean all
-
-RUN set -eux; \
-    # 3 - make the chosen method the default at first login, and export the
-    # im-module variables fcitx5 needs. These go to /etc/environment (read by
-    # pam_env for every login), because a per-user file cannot exist at build
-    # time. ibus sets its own GTK_IM_MODULE default, so only the fcitx5 branch
-    # touches the environment - writing fcitx variables on silverblue would
-    # send GTK apps to a module that is not installed.
-    sed -i "s/__IME__/${IME}/" /usr/libexec/im-default.sh; \
-    chmod 755 /usr/libexec/im-default.sh; \
-    install -dm0755 /etc/xdg/autostart; \
-    if [ "$IME" = "fcitx5" ]; then \
-        for kv in GTK_IM_MODULE=fcitx QT_IM_MODULE=fcitx XMODIFIERS=@im=fcitx SDL_IM_MODULE=fcitx; do \
-            key="${kv%%=*}"; \
-            if grep -q "^${key}=" /etc/environment 2>/dev/null; then \
-                sed -i "s/^${key}=.*/${kv}/" /etc/environment; \
-            else \
-                printf '%s\n' "$kv" >> /etc/environment; \
-            fi; \
-        done; \
+resolve_ogc() {
+  local kind="$1" version="$2" candidate
+  for candidate in "$version" "$((version - 1))" "$((version - 2))"; do
+    if [ "$candidate" -lt 40 ]; then
+      continue
     fi
-
-RUN set -eux; \
-    # 3b - sway does not read XDG autostart, so fcitx5-autostart never runs
-    # there. dex replays the autostart entries. sway-config-fedora ships its
-    # snippets in /usr/share/sway/config.d and the main /etc/sway/config loads
-    # them automatically; /etc/sway/config.d is the same-named override layer.
-    # Write into /usr/share (packaged layout, travels with the image) and fall
-    # back to /etc only if that directory is absent. Never mkdir blind.
-    if [ "$DESKTOP_VARIANT" = "sway-atomic" ]; then \
-        dnf5 -y --setopt=install_weak_deps=False install dex; \
-        snip=; \
-        if [ -d /usr/share/sway/config.d ]; then \
-            snip=/usr/share/sway/config.d/70-input-method.conf; \
-        elif [ -d /etc/sway/config.d ]; then \
-            snip=/etc/sway/config.d/70-input-method.conf; \
-        fi; \
-        if [ -n "$snip" ]; then \
-            printf '%s\n' 'exec dex --autostart --environment sway' > "$snip"; \
-            echo "sway: dex wired through $snip"; \
-        else \
-            echo "sway: no config.d directory, autostart left to the user" >&2; \
-        fi; \
+    if manifest_exists "$ogc_repo:$kind-$candidate"; then
+      printf '%s %s\n' "$kind-$candidate" "$candidate"
+      return 0
     fi
+  done
+  return 1
+}
 
-RUN set -eux; \
-    # 4 - kernel swap. The base kernel's dracut and rpmostree hooks must not run
-    # while the swap happens; the initramfs is generated once below, for the
-    # pinned kernel only.
-    kernel_install_d=/usr/lib/kernel/install.d; \
-    for hook in 05-rpmostree.install 50-dracut.install; do \
-        if [ -e "$kernel_install_d/$hook" ]; then \
-            mv -f "$kernel_install_d/$hook" "$kernel_install_d/$hook.bak"; \
-            printf '%s\n' '#!/bin/sh' 'exit 0' > "$kernel_install_d/$hook"; \
-            chmod +x "$kernel_install_d/$hook"; \
-        fi; \
-    done; \
-    old_kver="$(rpm -q kernel --qf '%{VERSION}-%{RELEASE}.%{ARCH}\n' 2>/dev/null | sort -V | tail -1 || true)"; \
-    echo "base kernel: ${old_kver:-none}"; \
-    for pkg in kernel kernel-core kernel-modules kernel-modules-core \
-               kernel-modules-extra kernel-devel kernel-devel-matched \
-               kernel-tools kernel-tools-libs; do \
-        if rpm -q "$pkg" >/dev/null 2>&1; then \
-            rpm -e --nodeps "$pkg"; \
-        fi; \
-    done; \
-    rm -rf /usr/lib/modules; \
-    # bootc-compatible-images(7): the image carries no /boot content, bootc
-    # copies the kernel and initramfs there itself at install time.
-    rm -rf /boot/*; \
-    test -d /tmp/kernel-rpms; \
-    ls -l /tmp/kernel-rpms; \
-    matched="$(ls /tmp/kernel-rpms/kernel-devel-matched-*.rpm 2>/dev/null | head -1 || true)"; \
-    if [ -z "$matched" ]; then \
-        echo "akmods image has no kernel-devel-matched rpm; driver stage would have no devel to build against" >&2; \
-        exit 1; \
-    fi; \
-    dnf5 -y --setopt=install_weak_deps=False install \
-        /tmp/kernel-rpms/kernel-[0-9]*.rpm \
-        /tmp/kernel-rpms/kernel-core-*.rpm \
-        /tmp/kernel-rpms/kernel-modules-*.rpm \
-        /tmp/kernel-rpms/kernel-devel-*.rpm \
-        /tmp/kernel-rpms/kernel-devel-matched-*.rpm; \
-    for hook in 05-rpmostree.install 50-dracut.install; do \
-        if [ -e "$kernel_install_d/$hook.bak" ]; then \
-            mv -f "$kernel_install_d/$hook.bak" "$kernel_install_d/$hook"; \
-        fi; \
-    done; \
-    kver="$(rpm -q kernel --qf '%{VERSION}-%{RELEASE}.%{ARCH}\n')"; \
-    echo "pinned kernel: $kver"; \
-    test -d "/usr/lib/modules/$kver"; \
-    # bootc-initramfs(7): exactly one kernel directory, and the version must be
-    # passed to dracut explicitly - its default target is the running kernel.
-    test "$(find /usr/lib/modules -mindepth 1 -maxdepth 1 -type d | wc -l)" -eq 1; \
-    test -s "/usr/lib/modules/$kver/vmlinuz"; \
-    command -v dracut >/dev/null 2>&1; \
-    initramfs="/usr/lib/modules/$kver/initramfs.img"; \
-    env DRACUT_NO_XATTR=1 dracut --force --verbose "$initramfs" "$kver"; \
-    test -s "$initramfs"; \
-    rm -rf /tmp/kernel-rpms; \
-    dnf5 -y clean all
+echo "machine          $MACHINE"
+echo "image            $IMAGE:$TAG"
+echo "channel          $IMAGE:$CHANNEL"
+echo "base             $COMPOSE_IMAGE"
+echo "variant          $VARIANT"
+echo "kernel           $KERNEL_KIND"
+echo "driver           $DRIVER (kind=$DRIVER_KIND)"
+echo "input method     $IME"
+echo "chunkah          $CHUNKAH"
+echo "push             $PUSH"
+
+if [ "$DRY" = 1 ]; then
+  echo "kernel tag       $KERNEL_KIND-<RELEASEVER> (resolved at build time)"
+  exit 0
+fi
+
+command -v podman >/dev/null || {
+  echo "podman not found" >&2
+  exit 1
+}
+
+retry() {
+  local n="$1" i
+  shift
+  for i in $(seq 1 "$n"); do
+    "$@" && return 0
+    [ "$i" -lt "$n" ] && sleep $((i * 15))
+  done
+  return 1
+}
+
+stop_here() {
+  if [ "${STOP_AFTER:-all}" = "$1" ]; then
+    echo "stopped after $1: $CUR"
+    exit 0
+  fi
+}
+
+platform_args=(--platform "$CONTAINER_PLATFORM")
+
+# ---- 0. Composed desktop and kernel version --------------------------------
+
+retry 3 podman pull "${platform_args[@]}" "$COMPOSE_IMAGE" >/dev/null
+BASE="$COMPOSE_IMAGE"
+
+release_version() {
+  podman run --rm "${platform_args[@]}" --entrypoint /bin/cat "$BASE" /usr/lib/os-release 2>/dev/null |
+    sed -n 's/^VERSION_ID=//p' | tr -d '"' | cut -d. -f1
+}
+
+RELEASEVER="$(release_version || true)"
+if ! [[ "$RELEASEVER" =~ ^[0-9]{2}$ ]]; then
+  echo "cannot read VERSION_ID from $BASE" >&2
+  echo "dnf5 reads \$releasever from the package that provides system-release," >&2
+  echo "so the composed desktop must keep one fedora-release-<variant>" >&2
+  exit 1
+fi
+
+if ! parsed="$(resolve_ogc "$KERNEL_KIND" "$RELEASEVER")"; then
+  echo "no $KERNEL_KIND kernel for Fedora $RELEASEVER or the two releases below" >&2
+  echo "the compose job should have held this machine at an older release" >&2
+  exit 1
+fi
+KERNEL_TAG="${parsed% *}"
+KERNEL_VER="${parsed#* }"
+KERNEL_IMAGE="$ogc_repo:$KERNEL_TAG"
+
+if [ "$KERNEL_VER" != "$RELEASEVER" ]; then
+  echo "composed desktop is Fedora $RELEASEVER but OGC only has $KERNEL_TAG" >&2
+  echo "refusing to mix releases; the compose job should have produced a $KERNEL_VER desktop" >&2
+  exit 1
+fi
+
+echo "kernel tag       $KERNEL_TAG"
+echo "kernel image     $KERNEL_IMAGE"
+
+# ---- 1. Repos ---------------------------------------------------------------
+# RPM Fusion does not ship in the official desktops (free vs nonfree), and the
+# driver stage needs it. Every machine installs it, driver or not.
+
+RPMFUSION_RELEASE="$RELEASEVER"
+
+NEXT="$REGISTRY/repos:$TAG"
+podman build "${platform_args[@]}" \
+  --build-arg "BASE=$BASE" \
+  --build-arg "RPMFUSION_RELEASE=$RPMFUSION_RELEASE" \
+  -t "$NEXT" \
+  -f stages/repos.Containerfile .
+CUR="$NEXT"
+stop_here repos
+
+# ---- 2. Custom --------------------------------------------------------------
+# OGC kernel, input method wiring, sway autostart. The input method packages and
+# the ibus exclusion are already in the composed desktop, so nothing here
+# installs or removes an engine: this stage only writes the configuration a
+# manifest cannot express.
+
+NEXT="$REGISTRY/custom:$TAG"
+podman build "${platform_args[@]}" \
+  --build-arg "BASE=$CUR" \
+  --build-arg "KERNEL_IMAGE=$KERNEL_IMAGE" \
+  --build-arg "DESKTOP_VARIANT=$VARIANT" \
+  --build-arg "IME=$IME" \
+  -t "$NEXT" \
+  -f stages/custom.Containerfile .
+CUR="$NEXT"
+stop_here custom
+
+# ---- 3. Driver --------------------------------------------------------------
+
+if [ "$DRIVER_KIND" = "nvidia" ]; then
+  NEXT="$REGISTRY/driver-$DRIVER:$TAG"
+  podman build "${platform_args[@]}" \
+    --build-arg "BASE=$CUR" \
+    --build-arg "AKMOD_PKG=$DRIVER_AKMOD" \
+    --build-arg "DRIVER_PKGS=$DRIVER_PKGS" \
+    --build-arg "FIRMWARE=$DRIVER_FIRMWARE" \
+    --build-arg "REQUIRE_CLOSED=$DRIVER_CLOSED" \
+    -t "$NEXT" \
+    -f stages/driver.Containerfile .
+  CUR="$NEXT"
+fi
+stop_here driver
+
+# ---- 4. Rime ----------------------------------------------------------------
+# One shared layer: 白霜 + 万象 under /usr/share/rime-data, used by both
+# fcitx5-rime and ibus-rime.
+
+NEXT="$REGISTRY/rime:$TAG"
+podman build "${platform_args[@]}" \
+  --build-arg "BASE=$CUR" \
+  -t "$NEXT" \
+  -f stages/rime.Containerfile .
+CUR="$NEXT"
+stop_here rime
+
+# ---- 5. Overlay -------------------------------------------------------------
+
+OVERLAY_FILES="$(find overlay -mindepth 1 ! -name 'README.md' 2>/dev/null | head -1 || true)"
+
+if [ -n "$OVERLAY_FILES" ]; then
+  NEXT="$REGISTRY/overlay:$TAG"
+  podman build "${platform_args[@]}" \
+    --build-arg "BASE=$CUR" \
+    -t "$NEXT" \
+    -f stages/overlay.Containerfile .
+  CUR="$NEXT"
+fi
+stop_here overlay
+
+# ---- 6. Lint ----------------------------------------------------------------
+# bootc-compatible-images(7): /sysroot, the bootc label, one kernel directory,
+# /usr/lib/os-release. Run on the final image, after every stage has written.
+
+podman run --rm "${platform_args[@]}" --entrypoint bootc "$CUR" \
+  container lint \
+  --fatal-warnings \
+  --skip sysusers \
+  --skip var-tmpfiles \
+  --skip nonempty-run-tmp \
+  --skip nonempty-boot
+
+# ---- 7. Chunkah (optional) --------------------------------------------------
+
+FINAL="$CUR"
+
+if [ "$CHUNKAH" = 1 ]; then
+  CFG="$(mktemp)"
+  OUT="$(mktemp -d "$PWD/.chunkah.XXXXXX")"
+
+  cleanup_chunkah() { rm -rf "$OUT"; rm -f "$CFG"; }
+  trap cleanup_chunkah EXIT
+
+  retry 3 podman pull "${platform_args[@]}" "$CHUNKAH_IMAGE" >/dev/null
+
+  # The composed desktop does not carry chunkah; the bootc base image does, so
+  # the tool is taken from there rather than from the image being split.
+  echo "rechunk          chunkah $(podman run --rm "${platform_args[@]}" \
+    --entrypoint /usr/bin/rpm \
+    "$CHUNKAH_IMAGE" -q --qf '%{VERSION}-%{RELEASE}' chunkah)"
+
+  podman inspect "$CUR" > "$CFG"
+
+  podman run --rm \
+    "${platform_args[@]}" \
+    --mount=type=image,src="$CUR",target=/chunkah \
+    -v "$CFG:/chunkah-config.json:ro" \
+    -v "$OUT:/run/out" \
+    --entrypoint /usr/bin/chunkah \
+    "$CHUNKAH_IMAGE" \
+    build --rootfs /chunkah --verbose --compressed --compression-level 9 --max-layers 384 \
+    --prune /sysroot/ \
+    --label ostree.commit- --label ostree.final-diffid- --label ostree.bootable- \
+    --label ostree.linux- --label rpmostree.inputhash- \
+    --annotation "org.opencontainers.image.version=$TAG" \
+    --config /chunkah-config.json \
+    --output oci:/run/out/chunked
+
+  FINAL="$(podman pull --quiet "oci:$OUT/chunked")"
+
+  BOOTC_LABEL="$(podman image inspect "$FINAL" --format '{{ index .Labels "containers.bootc" }}')"
+  if [ "$BOOTC_LABEL" != "1" ]; then
+    echo "Chunkah output is missing required containers.bootc=1 label" >&2
+    exit 1
+  fi
+
+  podman run --rm "${platform_args[@]}" --entrypoint bootc "$FINAL" \
+    container lint \
+    --fatal-warnings \
+    --skip sysusers \
+    --skip var-tmpfiles \
+    --skip nonempty-run-tmp \
+    --skip nonempty-boot
+
+  podman rmi "$CUR" || true
+  cleanup_chunkah
+  trap - EXIT
+fi
+
+# ---- 8. Final tags ----------------------------------------------------------
+
+podman tag "$FINAL" "$IMAGE:$TAG"
+podman tag "$FINAL" "$IMAGE:$CHANNEL"
+
+if [ "$PUSH" = 0 ]; then
+  echo "built: $IMAGE:$TAG (not pushed)"
+  echo "channel tag: $IMAGE:$CHANNEL (not pushed)"
+  exit 0
+fi
+
+# ---- 9. Push ---------------------------------------------------------------
+
+retry 3 podman push "$IMAGE:$TAG"
+retry 3 podman push "$IMAGE:$CHANNEL"
+
+echo "pushed: $IMAGE:$TAG"
+echo "pushed: $IMAGE:$CHANNEL"
