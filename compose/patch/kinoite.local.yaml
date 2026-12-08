@@ -1,0 +1,54 @@
+# Delta for the Kinoite build.
+#
+# The official manifest is not restated here. compose/compose.sh clones the
+# atomic-desktops/config branch and compose/manifest.py expands
+# kinoite.yaml with its whole include chain; this file is merged on top of
+# the result: `packages:` appended, `exclude-packages:` accumulated. Nothing
+# official is copied into this repo, and nothing here can drift from the
+# release.
+#
+# `packages:` and `exclude-packages:` both append. rpm-ostree merges a vector
+# field by appending - rust/src/treefile.rs, merge_vec_field, "Merge a vector
+# field by appending. This semantic was originally designed for the `packages`
+# key." - so this file can only ever state a delta, never override the official
+# list.
+#
+# `exclude-packages:` matches exact package names and nothing else: rpm-ostree
+# passes each entry to hy_query_filter(query, HY_PKG_NAME, HY_EQ, ...) and then
+# to dnf_sack_add_excludes (src/libpriv/rpmostree-core.cxx), so a glob such as
+# "ibus*" would match zero packages. Every name is spelled out.
+#
+# Why these ten: the eight ibus engines in packages/common.yaml are the reason
+# ibus lands on all five desktops. Kinoite needs none of them, and in the Fedora
+# 45 primary metadata no package in the Kinoite set requires ibus or ibus-libs -
+# the only desktop consumers are cinnamon (not installed here) and gnome-shell
+# (Silverblue only). A manifest package that hard-depends on an excluded name is
+# a fatal error (docs/treefile.md "exclude-packages"), so recommends-only users
+# such as plasma-desktop are dropped silently instead. This is exactly the case
+# that made "install ibus, then remove it" cascade into plasma-desktop under
+# dnf5's clean_requirements_on_remove; excluding at install time has no such
+# second step.
+exclude-packages:
+- ibus
+- ibus-libs
+- ibus-anthy
+- ibus-chewing
+- ibus-gtk3
+- ibus-gtk4
+- ibus-hangul
+- ibus-libpinyin
+- ibus-m17n
+- ibus-typing-booster
+
+packages:
+# fcitx5 becomes the only input method framework on this desktop.
+- fcitx5
+- fcitx5-autostart
+- fcitx5-chinese-addons
+- fcitx5-configtool
+- fcitx5-gtk
+- fcitx5-qt
+- fcitx5-rime
+- kcm-fcitx5
+- librime-lua
+- librime-octagram
