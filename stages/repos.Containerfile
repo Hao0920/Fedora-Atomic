@@ -1,4 +1,4 @@
-# stage 2/5: third-party repositories.
+# stage 1/5: third-party repositories.
 #
 # RPM Fusion lives here and not in the driver stage: a machine with
 # driver="none" still wants the codecs and Flatpak-era multimedia packages
