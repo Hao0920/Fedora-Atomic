@@ -28,14 +28,11 @@ on:
         type: choice
         options:
           - all
-          - base
           - repos
-          - official-early
-          - kernel
+          - custom
           - driver
-          - desktop
           - rime
-          - official-late
+          - overlay
         default: all
       push:
         description: "Push the image to ghcr.io"
@@ -194,7 +191,7 @@ jobs:
           OWNER: ${{ github.repository_owner }}
           MACHINE: ${{ matrix.machine }}
         run: |
-          python3 lib/resolve.py --check
+          python3 lib/machines.py --check
           bash build.sh --owner "$OWNER" --machine "$MACHINE" --dry-run
 
       - name: Assemble
