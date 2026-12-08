@@ -98,6 +98,22 @@ RUN set -eux; \
     dnf5 install -y $repo_args $exclude_args "$@"; \
     dnf5 -y clean all
 
+# 2a - the manifest's add-files entries, laid down before postprocess runs.
+# The official lists depend on this order: kinoite adds
+# /etc/xdg/PlasmaDiscoverUpdates as a file and then only runs `chmod 0644` on it
+# in post (docs/treefile.md, `add-files`: source relative to the manifest that
+# names it, destination in /usr or /etc). Without this step the post snippet
+# chmods a path that no package provides and the build dies. manifest.py copies
+# the sources into compose/build/files and writes the map as `name<TAB>dest`.
+COPY compose/build/add-files.txt /tmp/add-files.txt
+COPY compose/build/files/ /tmp/add-files/
+RUN set -eux; \
+    while IFS="$(printf '\t')" read -r name dest; do \
+        [ -n "$name" ] || continue; \
+        install -D -m 0644 "/tmp/add-files/$name" "$dest"; \
+        echo "add-files: $name -> $dest"; \
+    done < /tmp/add-files.txt
+
 # 3 - the manifest's postprocess snippets, in the order the treefile reference
 # defines for `postprocess`: a snippet in an included manifest runs before one
 # in the manifest that includes it, and when one manifest includes several, the
@@ -121,32 +137,13 @@ RUN set -eux; \
 # end state. Only bare `ln -s` is touched - `-f` forms already overwrite, and
 # arguments containing `$` are left alone because they cannot be resolved
 # statically.
-# 3a - chmod shim. Some official postprocess snippets still chmod paths that
-# existed in an earlier desktop release; when the target is gone the snippet
-# dies and takes the whole build with it (kinoite: chmod 0644
-# /etc/xdg/PlasmaDiscoverUpdates, which stopped being a file when KDE 6.8 moved
-# that setting into KConfigXT). A target this release does not ship is not an
-# error worth failing on: the file it would have chmod'ed simply is not here.
-#
-# The shim sits in front of PATH for the post pass only, so the official snippet
-# text stays byte-identical (nothing pre-created, nothing rewritten) and every
-# chmod whose target does exist still reaches /usr/bin/chmod unchanged. When
-# upstream drops or renames the statement, the shim is simply never consulted -
-# this file needs no further edit.
-RUN set -eux; \
-    install -d -m 0755 /tmp/pp/shim; \
-    printf '%s\n' \
-        '#!/bin/sh' \
-        'last=' \
-        'for a in "$@"; do last="$a"; done' \
-        'if [ -n "$last" ] && [ ! -e "$last" ]; then' \
-        '    echo "chmod: target not present, skipped: $last" >&2' \
-        '    exit 0' \
-        'fi' \
-        'exec /usr/bin/chmod "$@"' \
-        > /tmp/pp/shim/chmod; \
-    chmod 0755 /tmp/pp/shim/chmod; \
-    cat /tmp/pp/shim/chmod
+# No chmod shim here any more. Every chmod the official lists issue has a target
+# in this build: /etc/xdg/PlasmaDiscoverUpdates and
+# /usr/lib/systemd/system/atomic-update-ca-trust.service come from `add-files`
+# (step 2a), and the plasmalogin workaround snippet chmods a file it writes two
+# lines above. A chmod whose target is genuinely gone is a real gap, not a
+# release difference to paper over, so it should fail the build loudly instead of
+# producing an image that is quietly missing a file.
 
 RUN set -eux; \
     awk '$1=="ln" && $2 ~ /^-s/ && $2 !~ /f/ && $0 !~ /\$/ {print $NF}' \
@@ -160,7 +157,7 @@ RUN set -eux; \
     done < /tmp/pp/links.txt; \
     for s in /tmp/pp/post/*.sh; do \
         echo "=== post $s ==="; \
-        PATH="/tmp/pp/shim:$PATH" bash "$s" || { echo "FAILED post $s" >&2; [ "$PP_TOLERATE" = 1 ] || exit 1; }; \
+        bash "$s" || { echo "FAILED post $s" >&2; [ "$PP_TOLERATE" = 1 ] || exit 1; }; \
     done
 
 # 4 - this repo's delta: fcitx5 and its rime bridge on four desktops,
@@ -205,3 +202,9 @@ RUN set -eux; \
     test -d /usr/lib/modules; \
     test "$(find /usr/lib/modules -mindepth 1 -maxdepth 1 -type d | wc -l)" -eq 1; \
     test -s "/usr/lib/modules/$(ls /usr/lib/modules | head -1)/vmlinuz"
+
+# The manifests carry `container-cmd: [/usr/bin/bash]` (docs/treefile.md: "This
+# maps to the CMD Dockerfile instruction"). fedora-bootc inherits CMD
+# ["/sbin/init"]; setting the manifest's value keeps `podman run <image>`
+# landing in a shell, the same as the official Atomic Desktops images.
+CMD ["/usr/bin/bash"]

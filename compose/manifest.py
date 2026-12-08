@@ -26,22 +26,29 @@ so the executed order is the reverse of the include order. `packages` and
 deeper (including) file. `conditional-include` and `arch-include` are expanded
 in place, and an `if` may carry a list of conditions, all of which must hold.
 
+`add-files` is mirrored: each entry is [source, destination], the source resolved
+relative to the manifest that names it (docs/treefile.md, "the source file must
+be in the same directory as the treefile"), and the file is laid into the image
+before postprocess runs, which is the order the official lists rely on - kinoite
+adds /etc/xdg/PlasmaDiscoverUpdates this way and then only chmods it in post.
+
 Not mirrored, because they are compose-only bookkeeping and have no meaning in
 a container build: `check-passwd`/`check-groups` (rpm-ostree prunes the passwd
 and group files and lets systemd-sysusers recreate users at boot; a container
 build keeps whatever rpm wrote), `ignore-removed-users/groups`, `ref`,
-`automatic-version-prefix`, `container-cmd`. `etc-group-members` and
-`default_target` are applied, because both are observable at runtime.
+`automatic-version-prefix`, `mutate-os-release`, `container-cmd`. `etc-group-members`
+and `default_target` are applied, because both are observable at runtime.
 
 Usage:
   manifest.py --config <dir> --variant kinoite --release 45 --out compose/build
 """
 
 import argparse
+import json
 import os
 import re
+import shutil
 import sys
-import json
 
 try:
     import yaml
@@ -162,6 +169,7 @@ class Node:
         self.groups = []
         self.default_target = None
         self.files = []         # every manifest file visited, for the log
+        self.add_files = []     # (absolute source path, destination) pairs
 
 
 def expand(path, variables, stack, node):
@@ -213,7 +221,7 @@ def expand(path, variables, stack, node):
             return out
         fail(f"{path}: unsupported include entry {item!r}")
 
-    def attach(block):
+    def attach(block, here=None):
         node.packages += as_list(block.get("packages"))
         node.packages += as_list(block.get(f"packages-{arch}"))
         node.exclude += as_list(block.get("exclude-packages"))
@@ -223,6 +231,14 @@ def expand(path, variables, stack, node):
                 node.groups.append(group)
         if block.get("default_target"):
             node.default_target = block["default_target"]
+        if here:
+            # add-files sources are relative to this manifest's own directory
+            # (docs/treefile.md), not to the include chain root.
+            for entry in as_list(block.get("add-files")):
+                if not isinstance(entry, list) or len(entry) != 2:
+                    fail(f"{path}: malformed add-files entry {entry!r}")
+                src, dest = str(entry[0]), str(entry[1])
+                node.add_files.append((os.path.normpath(os.path.join(here, src)), dest))
 
     subs = []
     for item in as_list(data.get("include")):
@@ -237,7 +253,7 @@ def expand(path, variables, stack, node):
                 subs.append(block_of(item, stem))
 
     # This file's own keys, after everything it included.
-    attach(data)
+    attach(data, base)
 
     out = []
     for child in reversed(subs):
@@ -322,11 +338,29 @@ def main():
     packages = [name for name in packages if name not in set(exclude)]
 
     os.makedirs(args.out, exist_ok=True)
-    for sub in ("pre", "post"):
+    for sub in ("pre", "post", "files"):
         directory = os.path.join(args.out, sub)
         os.makedirs(directory, exist_ok=True)
         for name in os.listdir(directory):
             os.unlink(os.path.join(directory, name))
+
+    # add-files: the manifest points at files that live beside it in the config
+    # repository; copy each one into the build context and record the map, which
+    # the Containerfile replays into the image before postprocess runs.
+    add_files = []
+    source_by_name = {}
+    for src, dest in node.add_files:
+        if not os.path.isfile(src):
+            fail(f"add-files source is not a file: {src}")
+        name = os.path.basename(src)
+        if name in source_by_name and source_by_name[name] != src:
+            fail(f"add-files name collision on {name}: {source_by_name[name]} and {src}")
+        source_by_name[name] = src
+        shutil.copyfile(src, os.path.join(args.out, "files", name))
+        add_files.append((name, dest))
+    if not add_files:
+        # One placeholder so the COPY in the Containerfile always has a source.
+        open(os.path.join(args.out, "files", ".keep"), "w").close()
 
     def write(name, lines):
         with open(os.path.join(args.out, name), "w", encoding="utf-8") as handle:
@@ -338,6 +372,7 @@ def main():
     write("exclude.txt", exclude)
     write("repos.txt", repos)
     write("groups.txt", node.groups)
+    write("add-files.txt", [f"{name}\t{dest}" for name, dest in add_files])
 
     default_target = node.default_target or "graphical.target"
     write("default-target.txt", [default_target])
@@ -361,6 +396,7 @@ def main():
                 "packages": len(packages),
                 "excluded": len(exclude),
                 "repos": repos,
+                "add_files": [{"source": n, "destination": d} for n, d in add_files],
                 "delta": len(delta),
                 "postprocess": counted,
                 "manifest_files": node.files,
@@ -376,6 +412,7 @@ def main():
         f"({len(grabbed)} of them named in packages), {len(delta)} delta, "
         f"repos={','.join(repos) or '(all enabled)'}, "
         f"postprocess pre={counted['pre']} post={counted['post']}, "
+        f"add-files={len(add_files)}, "
         f"target={default_target}, files={len(node.files)}",
         file=sys.stderr,
     )

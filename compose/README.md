@@ -55,6 +55,8 @@ Reads the official manifest for one variant and writes flat files:
 | `delta-packages.txt` | this repo's additions |
 | `groups.txt` | `etc-group-members` |
 | `default-target.txt` | `default_target` |
+| `files/` | sources named by `add-files`, copied out of the config repository |
+| `add-files.txt` | `name<TAB>destination`, replayed into the image before postprocess |
 | `pre/NNN-<stem>.sh` | the snippets that have to run before dnf: kernel-install, composefs, sysroot-ro (`dnf5.yaml` is in this group but carries packages only) |
 | `post/NNN-<stem>.sh` | remaining postprocess, in the reference's order |
 | `meta.json` | what was read and what was produced |
@@ -74,10 +76,17 @@ What it deliberately does not do:
   already built for that release; letting a manifest override it would tag one
   userspace version as another.
 - **Not modelled:** `ref`, `automatic-version-prefix` (the OCI tag replaces it),
-  `metadata`, `container-cmd`, `check-passwd`, `check-groups`,
-  `ignore-removed-users`, `selinux` (a container build applies no labeling and
-  bootc labels at deploy time), `documentation: true` (the rpm default, nothing
-  to switch off). `repos` *is* modelled: the manifests name `fedora` and
+  `metadata`, `mutate-os-release` (the image version lives in the OCI tag, not
+  in os-release), `check-passwd`, `check-groups`, `ignore-removed-users`,
+  `selinux` (a container build applies no labeling and bootc labels at deploy
+  time), `documentation: true` (the rpm default, nothing to switch off).
+  `container-cmd` is not read either, but its value in the official lists,
+  `/usr/bin/bash`, is set on the image so `podman run` lands where the official
+  image does. `add-files` *is* modelled: sources are resolved relative to the
+  manifest that names them, copied into `files/`, and laid into the image before
+  postprocess runs - the order the lists rely on, since kinoite adds
+  `/etc/xdg/PlasmaDiscoverUpdates` and then only chmods it in post, and
+  `bootc/minimal/ca-trust.yaml` adds the service unit its own snippet enables. `repos` *is* modelled: the manifests name `fedora` and
   `updates`, those are written to `repos.txt` and passed to dnf as `--repo=`,
   because the base image also enables `updates-archive` and
   `fedora-cisco-openh264`. `arch-include` is expanded, one platform per build. The
@@ -121,13 +130,13 @@ describes, and `meta.json` records every dropped name under
    ends with `semanage permissive --noreload --add bootupd_t`, and `semanage`
    is provided by policycoreutils-python-utils, a package from the official list,
    so the snippet only works once dnf has run.
-   Before the loop, a `chmod` shim goes in front of PATH. Official snippets
-   chmod paths a later desktop release stopped shipping (kinoite's
-   `/etc/xdg/PlasmaDiscoverUpdates`), and that statement kills the snippet over a
-   file that is simply not here. The shim skips only a target that does not
-   exist and hands every other call to `/usr/bin/chmod`: the official text stays
-   untouched, nothing is pre-created, and when upstream drops the statement the
-   shim is never consulted.
+   No `chmod` shim. Every chmod the lists issue has a target here: the two
+   files they add (`/etc/xdg/PlasmaDiscoverUpdates` and
+   `/usr/lib/systemd/system/atomic-update-ca-trust.service`) come from
+   `add-files`, and the plasmalogin workaround chmods a file its own snippet
+   writes two lines above. A chmod whose target is genuinely gone is a real
+   gap, so it should fail the build instead of leaving a quietly incomplete
+   image.
 4. delta — this repo's packages, with `install_weak_deps=False` so the delta
    stays the three to ten names each patch lists.
 5. `default.target` symlink and the `wheel` group.
