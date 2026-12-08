@@ -1,6 +1,7 @@
 # compose
 
 First stage of the build: one bootc image per desktop, container-native.
+
 - `quay.io/fedora/fedora-bootc:(release)` — FROM, the official base image
   - `compose/manifest.py` — expands the official manifest
     - `atomic-desktops/config @ f(release)` — cloned at build time, never vendored
@@ -9,7 +10,6 @@ First stage of the build: one bootc image per desktop, container-native.
   - `compose/desktop.Containerfile` — pre → packages → post → delta → target
     - `ghcr.io/(owner)/fedora-atomic-compose-(variant):(tag)`
       - `stages/custom`, `driver`, `rime`, `overlay` — the second stage
-
 
 ## Why this and not `rpm-ostree compose image`
 
@@ -54,49 +54,67 @@ Reads the official manifest for one variant and writes flat files:
 | `delta-packages.txt` | this repo's additions |
 | `groups.txt` | `etc-group-members` |
 | `default-target.txt` | `default_target` |
-| `pre/NNN-<stem>.sh` | postprocess of kernel-install, dnf5, composefs, sysroot-ro, bootupd |
-| `post/NNN-<stem>.sh` | remaining postprocess, deepest include first |
+| `pre/NNN-<stem>.sh` | the snippets that have to run before dnf: kernel-install, composefs, sysroot-ro |
+| `post/NNN-<stem>.sh` | remaining postprocess, in the reference's order |
 | `meta.json` | what was read and what was produced |
 
 What it deliberately does not do:
 
 - **No rewriting.** Postprocess snippets are written out verbatim, comments and
-  blank lines included. Only ordering is added, and only because the
-  Containerfile needs it.
+  blank lines included. Only the order is decided here, and that order is the one
+  the treefile reference defines, not one invented for this build.
 - **Nothing sourced or enabled is resolved.** The snippets call `source
-  /usr/lib/os-release` (pre/003-kernel-install.sh) and `enable
-  fedora-kinoite-plasmalogin-workaround.service` (post/002), where `enable` is a
-  function the snippet defines in its own file. Those names mean what they mean
-  inside the image, and the order is preserved so a function defined by one
-  snippet is still there for the next.
+  /usr/lib/os-release` and `enable` on units, where `enable` is a function a
+  snippet defines in its own file. Those names mean what they mean inside the
+  image, and execution order is preserved, so a function defined by one snippet
+  is still there when a later snippet uses it.
 - **`releasever` from the manifest is ignored.** The release is decided by
   `compose/release.sh` from where the OGC kernel exists, and the base image is
   already built for that release; letting a manifest override it would tag one
   userspace version as another.
 - **Not modelled:** `ref`, `automatic-version-prefix` (the OCI tag replaces it),
-  `check-passwd`, `check-groups`, `ignore-removed-users`, `arch-include`
-  (the build is one platform at a time).
+  `metadata`, `container-cmd`, `repos` (the base image already points dnf at
+  `fedora` and `updates`), `check-passwd`, `check-groups`,
+  `ignore-removed-users`, `selinux` (a container build applies no labeling and
+  bootc labels at deploy time), `documentation: true` (the rpm default, nothing
+  to switch off). `arch-include` is expanded, one platform per build. The
+  `ostree-classic.yaml` / `dnf5.yaml` split does not apply either: this build is
+  only the container path, so the bootable-container side is the one expanded.
 
-The merge semantics it reproduces are rpm-ostree's, from
-`rust/src/treefile.rs`: `packages` and `exclude-packages` append, and a scalar
-set in the including file wins over the included one.
+The merge semantics come from the treefile reference, not from a reading of the
+code: `packages` and `exclude-packages` append, a scalar set in the including
+file wins, and `postprocess` runs in the reverse of the include order — a
+snippet in an included manifest first, and among several included manifests the
+last listed one first. `conditional-include` accepts a single condition or a
+list of them (all must hold), and compares numbers numerically for `<`, `<=`,
+`>`, `>=`.
 
-One deliberate difference: a name in both `packages` and `exclude-packages` is
-dropped from the install list instead of being passed to both. rpm-ostree lets
-the exclusion win silently, and dnf5 from the command line does not behave the
-same way, so the list is cleaned first. The resulting package set is identical —
-`meta.json` records how many names were dropped.
+One deliberate difference: the reference calls a name that is both a manifest
+package and an excluded one a fatal error. This repo excludes eight ibus packages
+that the official kinoite list installs anyway, so failing there would make the
+build impossible. Instead the name is dropped from the install list, the resulting
+package set is exactly the one the reference describes, and `meta.json` records
+every dropped name under `dropped_by_exclude`.
 
 ## compose/desktop.Containerfile
 
-1. `pre` — the manifest's pre-install snippets. `kernel-install.yaml` has to run
-   here, not later: it writes `/usr/lib/kernel/install.conf` (`layout=ostree`)
-   and `installonlypkgs=''`, and without them the kernel's own postinstall tries
-   to write `/boot` and dnf keeps every kernel it sees.
+1. `pre` — the manifest's pre-install snippets, plus a kernel-install drop-in.
+   `kernel-install.yaml` has to run here, not later: it writes
+   `/usr/lib/kernel/install.conf` (`layout=ostree`) and `installonlypkgs=''`, and
+   without them the kernel's own postinstall writes `/boot` and dnf keeps every
+   kernel it sees. The treefile reference, field `boot-location`, recommends
+   `install.conf.d/` over `install.conf` "to avoid being overwritten by
+   systemd-udev updates", so the same step also writes
+   `/usr/lib/kernel/install.conf.d/50-atomic-bootc.conf` with that value; the
+   file belongs to no package, so the transaction cannot rewrite it.
 2. packages — one `dnf5 install` carrying every `--exclude`. Weak dependencies
    stay on, because that is what the official list expects: the exclusion is
    what keeps `plasma-desktop`'s recommended ibus out.
-3. `post` — the manifest's postprocess, in merge order.
+3. `post` — the rest of the manifest's postprocess, in the order the reference
+   defines (the reverse of include order). `bootupd` sits here on purpose: it
+   ends with `semanage permissive --noreload --add bootupd_t`, and `semanage`
+   is provided by policycoreutils-python-utils, a package from the official list,
+   so the snippet only works once dnf has run.
 4. delta — this repo's packages, with `install_weak_deps=False` so nine names
    stay nine names.
 5. `default.target` symlink and the `wheel` group.
@@ -137,23 +155,21 @@ desktop.
 
 Prints `RELEASE`, `BRANCH`, `OGC`, `OGC_LTS`, `BASE_IMAGE`.
 
-## Not modelled from the official manifest
+## Postprocess ordering
 
-Stated here so nobody assumes they are covered:
+Two things decide where a snippet lands:
 
-- `ref` / `automatic-version-prefix` — OCI tags instead.
-- `check-passwd` / `check-groups` / `ignore-removed-users` — build-time checks
-  with no runtime meaning in a bootc image; `bootc container lint` covers the
-  parts that matter (`/etc/passwd` and `/etc/group` exist and `root` is there).
-- `arch-include` — one platform per build.
-- The `ostree-classic.yaml` / `dnf5.yaml` split — this build is only the
-  container path, so the bootable-container side is the one expanded.
+- `kernel-install`, `dnf5`, `composefs`, `sysroot-ro` run before dnf. The kernel
+  layout and `installonlypkgs=''` have to exist before kernel packages are
+  installed, otherwise the kernel's postinstall writes `/boot` and dnf stacks up
+  kernels.
+- everything else runs after dnf, in the reference's order: a manifest's own
+  snippets last, and among several included manifests the last listed one first.
+  That includes `bootupd`, whose `semanage` comes from
+  policycoreutils-python-utils on the official package list, and `common.yaml`,
+  whose `systemctl preset-all` needs `SYSTEMD_OFFLINE=1` (set in the
+  Containerfile).
 
-## Known risk on a new release
-
-The official postprocess runs `systemctl preset-all` (needs
-`SYSTEMD_OFFLINE=1`, set in the Containerfile) and, in some branches,
-`semanage permissive --noreload` (needs `policycoreutils-python-utils` in the
-base). Neither is installed by this repo; if a future manifest starts using
-`semanage`, `PP_TOLERATE=0` will fail loudly with the snippet's name in the log,
-which is the intended behaviour.
+The playback order is visible in the log: the Containerfile echoes
+`=== post <file> ===` before each snippet, and `meta.json` lists the files that
+were read in the order they were read.
