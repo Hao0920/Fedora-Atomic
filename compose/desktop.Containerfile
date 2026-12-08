@@ -94,7 +94,28 @@ RUN set -eux; \
 # `semanage permissive --noreload --add bootupd_t`, and semanage comes from
 # policycoreutils-python-utils, a package on the official list. Run it before
 # the transaction and the build stops on "semanage: command not found".
+#
+# One state difference has to be neutralised first. These snippets were written
+# against a tree assembled from an empty root; this build starts from
+# fedora-bootc, whose services are already enabled, so a snippet doing
+# `ln -s ../foo.service .../sysinit.target.wants/` hits an existing link and
+# dies with "ln: failed to create symbolic link: File exists" (GNU coreutils
+# ln(1): `-s` never overwrites; only `-f` does).
+# The snippet's intent is "make sure this link exists", so removing a
+# pre-existing link and letting the official snippet recreate it is the same
+# end state. Only bare `ln -s` is touched - `-f` forms already overwrite, and
+# arguments containing `$` are left alone because they cannot be resolved
+# statically.
 RUN set -eux; \
+    awk '$1=="ln" && $2 ~ /^-s/ && $2 !~ /f/ && $0 !~ /\$/ {print $NF}' \
+        /tmp/pp/post/*.sh > /tmp/pp/links.txt; \
+    while IFS= read -r link; do \
+        [ -n "$link" ] || continue; \
+        if [ -L "$link" ] || [ -f "$link" ]; then \
+            echo "pre-existing link, removing so the official ln -s recreates it: $link"; \
+            rm -f -- "$link"; \
+        fi; \
+    done < /tmp/pp/links.txt; \
     for s in /tmp/pp/post/*.sh; do \
         echo "=== post $s ==="; \
         bash "$s" || { echo "FAILED post $s" >&2; [ "$PP_TOLERATE" = 1 ] || exit 1; }; \
@@ -124,8 +145,10 @@ RUN set -eux; \
 
 # 6 - verify what the manifest is expected to have produced, then clean.
 #
-# bootc-package-managers(7): an image should not carry the cache or the logs of
-# its own build. bootc lint checks var-log for exactly this. bootc-initramfs(7)
+# bootc's lint carries a var-log check - "Check for non-empty regular files in
+# /var/log. It is often undesired" (crates/lib/src/lints.rs) - so an image
+# should not ship the logs of its own build; the package cache goes for the same
+# reason. bootc-initramfs(7)
 # asks for exactly one kernel directory, which is what installonlypkgs='' from
 # the pre pass guarantees; the checks below fail loudly if that stopped holding.
 RUN set -eux; \
