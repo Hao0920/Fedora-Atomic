@@ -7,12 +7,14 @@
 # official is copied into this repo, and nothing here can drift from the
 # release.
 #
-# Same ten ibus names as Kinoite. Cosmic ships no GNOME or Cinnamon component,
-# and in the Fedora 45 primary metadata nothing in its set requires ibus or
-# ibus-libs.
+# Same nine ibus names as Kinoite. Cosmic ships no GNOME or Cinnamon component,
+# so nothing in its set pulls the framework itself.
+#
+# `ibus-libs` is not excluded, for the same reason as Kinoite: a library-only
+# exclusion buys nothing (no engine, no daemon) and turns any future package
+# that links against libibus into a fatal dependency error.
 exclude-packages:
 - ibus
-- ibus-libs
 - ibus-anthy
 - ibus-chewing
 - ibus-gtk3
