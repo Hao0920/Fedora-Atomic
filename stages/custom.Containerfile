@@ -1,28 +1,28 @@
 # stage: the custom layer, on top of an official desktop image.
 #
 # The base here is an official Fedora desktop image (kinoite / silverblue /
-# sway-atomic / budgie-atomic / cosmic-atomic), so the official package set and
-# all fifteen upstream postprocess steps are already baked in. Everything below
-# is the second step: what this repo deliberately changes.
+# sway-atomic / budgie-atomic / cosmic-atomic). The official package set and all
+# fifteen ci-test postprocess steps are already inside it, so this stage is the
+# whole of step two and nothing else:
 #
-#   1  drop the desktop identity packages (fedora-release-<variant> and
-#      fedora-release-identity-<variant>); fedora-release-common stays
+#   1  drop the desktop identity package (fedora-release-<variant>);
+#      fedora-release-common stays, so /usr/lib/os-release is untouched
 #   2  input method, two branches:
 #        fcitx5    (kinoite / sway-atomic / budgie-atomic / cosmic-atomic)
 #                  remove ibus*, install fcitx5 + the rime bridge
 #        ibus-rime (silverblue)
-#                  keep ibus itself, remove only the Chinese engines that
-#                  ship with it, install ibus-rime + the rime bridge
+#                  keep ibus (gnome-shell depends on it), remove only the
+#                  Chinese engines it ships, install ibus-rime
 #   3  replace the official kernel with an OGC kernel from ublue akmods
 #   4  rebuild the initramfs for the kernel that actually landed
 #
-# Both rime bridges read /usr/share/rime-data, which is where
-# stages/rime.Containerfile puts 白霜 and 万象, so the same dictionaries serve
-# fcitx5-rime and ibus-rime.
+# Both rime bridges read /usr/share/rime-data, where stages/rime.Containerfile
+# puts 白霜 and 万象, so one copy of the dictionaries serves both.
 #
-# The kernel step keeps the guards the previous kernel stage used: kernel-install
-# hooks that would run dracut twice are neutralised first, the old kernel is
-# removed with --nodeps, and one module directory must remain.
+# Reference: bootc-initramfs(7) - a derived image may replace the kernel and
+# regenerate the initramfs, but the image must hold exactly one kernel and
+# dracut must be told the kernel version explicitly. bootc-compatible-images(7)
+# - no content under /boot. bootc-package-managers(7) - dnf at build time.
 
 ARG BASE
 ARG KERNEL_IMAGE
@@ -35,28 +35,40 @@ FROM ${BASE}
 
 COPY --from=kernel-cache /kernel-rpms /tmp/kernel-rpms
 
-# First-login input method setup. The template is parameterised with __IME__ and
-# resolved below, because the same script serves both branches.
+# First-login input method setup: the same script serves both branches, with
+# __IME__ replaced below.
 COPY stages/custom/files/im-default.sh /usr/libexec/im-default.sh
 COPY stages/custom/files/fcitx5-profile /usr/libexec/fcitx5-profile
 COPY stages/custom/files/00-im-default.desktop /etc/xdg/autostart/00-im-default.desktop
 
 RUN set -eux; \
-    # 1 - identity packages only. rpm -e --nodeps because these are leaf
-    # packages: dropping them must not take fedora-release-common with them.
+    # 1 - identity package only. --nodeps because it is a leaf: removing it
+    # must not take fedora-release-common with it. ci-test installs
+    # fedora-release-<variant> but no fedora-release-identity-<variant>, so the
+    # second name is here only in case a compose starts shipping it.
     for p in "fedora-release-${DESKTOP_RELEASE}" \
              "fedora-release-identity-${DESKTOP_RELEASE}"; do \
         if rpm -q "$p" >/dev/null 2>&1; then \
             rpm -e --nodeps "$p"; \
+            echo "removed $p"; \
         else \
-            echo "identity package $p not present"; \
+            echo "not present: $p"; \
         fi; \
     done; \
-    test -s /usr/lib/os-release || test -s /etc/os-release
+    test -s /usr/lib/os-release; \
+    grep -q '^ID=fedora' /usr/lib/os-release; \
+    # bootc-bootloaders(7): bootc recognises bootupd only when the image carries
+    # the metadata bootupctl writes to /usr/lib/bootupd/updates. An image with
+    # bootupd but without this payload makes bootc fall back to systemd-boot,
+    # where --bootloader grub cannot install GRUB. The official desktop image
+    # ships it; fail loudly if that ever changes instead of producing a
+    # machine that cannot install a bootloader.
+    test -s /usr/lib/bootupd/updates/EFI.json; \
+    grep -q 'grub2' /usr/lib/bootupd/updates/EFI.json
 
 RUN set -eux; \
-    # 2 - input method. silverblue keeps ibus because gnome-shell depends on it;
-    # only the Chinese engines it ships are replaced by rime.
+    # 2 - input method. silverblue keeps ibus itself; only the Chinese engines
+    # it ships are replaced by rime.
     case "$IME" in \
       ibus-rime) \
         for p in ibus-libpinyin ibus-chewing ibus-libzhuyin ibus-table-chinese; do \
@@ -67,22 +79,24 @@ RUN set -eux; \
         dnf5 -y --setopt=install_weak_deps=False install \
             ibus-rime librime-lua librime-octagram ;; \
       fcitx5) \
-        dnf5 -y remove 'ibus*' || { echo "ibus removal blocked by a dependency"; exit 1; }; \
+        dnf5 -y remove 'ibus*' || { echo "ibus removal blocked by a dependency" >&2; exit 1; }; \
         pkgs='fcitx5 fcitx5-autostart fcitx5-chinese-addons fcitx5-configtool \
               fcitx5-gtk fcitx5-qt fcitx5-rime librime-lua librime-octagram'; \
-        if [ "${DESKTOP_VARIANT}" = "kinoite" ]; then \
+        if [ "$DESKTOP_VARIANT" = "kinoite" ]; then \
             pkgs="$pkgs kcm-fcitx5"; \
         fi; \
         dnf5 -y --setopt=install_weak_deps=False install $pkgs ;; \
       *) echo "IME must be fcitx5 or ibus-rime" >&2; exit 1 ;; \
-    esac
+    esac; \
+    dnf5 -y clean all
 
 RUN set -eux; \
     # 3 - make the chosen method the default at first login, and export the
     # im-module variables fcitx5 needs. These go to /etc/environment (read by
-    # pam_env for every login) instead of a per-user file, which cannot exist
-    # at build time. ibus reads its own GTK_IM_MODULE default, so only the
-    # fcitx5 branch touches the environment.
+    # pam_env for every login), because a per-user file cannot exist at build
+    # time. ibus sets its own GTK_IM_MODULE default, so only the fcitx5 branch
+    # touches the environment - writing fcitx variables on silverblue would
+    # send GTK apps to a module that is not installed.
     sed -i "s/__IME__/${IME}/" /usr/libexec/im-default.sh; \
     chmod 755 /usr/libexec/im-default.sh; \
     install -dm0755 /etc/xdg/autostart; \
@@ -98,6 +112,27 @@ RUN set -eux; \
     fi
 
 RUN set -eux; \
+    # 3b - sway does not read XDG autostart, so fcitx5-autostart never runs
+    # there. dex replays the autostart entries; it is wired through sway's
+    # config.d only when that include exists, never by creating the directory
+    # blind. Everything else (GNOME, Plasma, Budgie, COSMIC) reads XDG
+    # autostart directly.
+    if [ "$DESKTOP_VARIANT" = "sway-atomic" ]; then \
+        dnf5 -y --setopt=install_weak_deps=False install dex; \
+        if grep -q 'config.d' /etc/sway/config 2>/dev/null; then \
+            install -d /etc/sway/config.d; \
+            printf '%s\n' 'exec dex --autostart --environment sway' \
+                > /etc/sway/config.d/70-input-method; \
+            echo "sway: dex wired through /etc/sway/config.d"; \
+        else \
+            echo "sway: no config.d include found, autostart left to the user" >&2; \
+        fi; \
+    fi
+
+RUN set -eux; \
+    # 4 - kernel swap. The base kernel's dracut and rpmostree hooks must not run
+    # while the swap happens; the initramfs is generated once below, for the
+    # pinned kernel only.
     kernel_install_d=/usr/lib/kernel/install.d; \
     for hook in 05-rpmostree.install 50-dracut.install; do \
         if [ -e "$kernel_install_d/$hook" ]; then \
@@ -116,9 +151,16 @@ RUN set -eux; \
         fi; \
     done; \
     rm -rf /usr/lib/modules; \
+    # bootc-compatible-images(7): the image carries no /boot content, bootc
+    # copies the kernel and initramfs there itself at install time.
     rm -rf /boot/*; \
     test -d /tmp/kernel-rpms; \
     ls -l /tmp/kernel-rpms; \
+    matched="$(ls /tmp/kernel-rpms/kernel-devel-matched-*.rpm 2>/dev/null | head -1 || true)"; \
+    if [ -z "$matched" ]; then \
+        echo "akmods image has no kernel-devel-matched rpm; driver stage would have no devel to build against" >&2; \
+        exit 1; \
+    fi; \
     dnf5 -y --setopt=install_weak_deps=False install \
         /tmp/kernel-rpms/kernel-[0-9]*.rpm \
         /tmp/kernel-rpms/kernel-core-*.rpm \
@@ -133,11 +175,13 @@ RUN set -eux; \
     kver="$(rpm -q kernel --qf '%{VERSION}-%{RELEASE}.%{ARCH}\n')"; \
     echo "pinned kernel: $kver"; \
     test -d "/usr/lib/modules/$kver"; \
+    # bootc-initramfs(7): exactly one kernel directory, and the version must be
+    # passed to dracut explicitly - its default target is the running kernel.
     test "$(find /usr/lib/modules -mindepth 1 -maxdepth 1 -type d | wc -l)" -eq 1; \
+    test -s "/usr/lib/modules/$kver/vmlinuz"; \
     command -v dracut >/dev/null 2>&1; \
     initramfs="/usr/lib/modules/$kver/initramfs.img"; \
     env DRACUT_NO_XATTR=1 dracut --force --verbose "$initramfs" "$kver"; \
     test -s "$initramfs"; \
-    test -s /usr/lib/os-release; \
     rm -rf /tmp/kernel-rpms; \
     dnf5 -y clean all
