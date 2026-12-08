@@ -1,14 +1,21 @@
-# stage 3/6: replace the base kernel with a pinned OGC LTS kernel.
+# stage 3/6: replace the base kernel with an OGC kernel.
 #
-# Only nvidia-legacy machines run this stage. The closed 580 driver is the last
-# branch that supports Maxwell / Pascal / Volta, and it does not build against
-# the Rawhide 7.4 DRM API, so those images boot an OGC LTS 6.18 kernel instead.
-# Everything else in the image still comes from the Rawhide base.
+# Every machine runs this stage; system.toml sets kernel = "ogc" or "ogc-lts".
+# Two reasons not to keep the base image's kernel:
 #
-# The kernel rpms are taken from an ublue akmods image (a cache of kernel,
-# kernel-core, kernel-modules, kernel-devel and kernel-devel-matched built for
-# the same kernel version). The tag is pinned on purpose: it names the kernel
-# version, so bumping the kernel means bumping this tag in catalog/kernels.toml.
+#   ogc      the fleet follows Open Gaming Collective, whose mainline carries
+#            scheduler / input-latency / controller patches that have not landed
+#            upstream yet.
+#   ogc-lts  the closed NVIDIA 580 driver is the last branch supporting Maxwell
+#            / Pascal / Volta and does not build against the newer DRM API, so
+#            those five images pin its 6.18 LTS series instead.
+#
+# The kernel rpms are taken from an ublue akmods image: kernel, kernel-core,
+# kernel-modules, kernel-devel and kernel-devel-matched for one exact NEVR, so
+# an akmod always finds a devel that matches the running kernel.
+# catalog/kernels.toml names the image; its tag rolls with OGC, so the kernel
+# moves without a commit in this repo. The NEVR that actually landed is printed
+# by build.sh at the end of this stage.
 
 ARG BASE
 ARG KERNEL_IMAGE
