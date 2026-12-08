@@ -45,9 +45,16 @@ tag_exists() {
 }
 
 base_exists() {
-  local tag="$1"
-  curl -fsS "https://quay.io/api/v1/repository/fedora/fedora-bootc/tag/?specificTag=${tag}&onlyActiveTags=true" \
-    >/dev/null 2>&1
+  local tag="$1" count
+  # quay.io answers 200 with an empty tag list for a tag it does not have, so
+  # the HTTP status alone cannot tell "exists" from "missing" - read the list.
+  # Without this the fallback to rawhide below would never be reachable, and a
+  # release with no bootc tag yet would be composed from a missing base.
+  count="$(curl -fsS \
+    "https://quay.io/api/v1/repository/fedora/fedora-bootc/tag/?specificTag=${tag}&onlyActiveTags=true&limit=1" \
+    2>/dev/null |
+    python3 -c 'import sys,json; print(len(json.load(sys.stdin).get("tags") or []))' 2>/dev/null || echo 0)"
+  [ "$count" -gt 0 ]
 }
 
 for ((n = HIGH; n >= LOW; n--)); do

@@ -51,10 +51,11 @@ Reads the official manifest for one variant and writes flat files:
 | --- | --- |
 | `packages.txt` | package set, exclusions removed |
 | `exclude.txt` | every excluded name, official plus delta |
+| `repos.txt` | `repos` from the manifest, handed to dnf as `--repo=` |
 | `delta-packages.txt` | this repo's additions |
 | `groups.txt` | `etc-group-members` |
 | `default-target.txt` | `default_target` |
-| `pre/NNN-<stem>.sh` | the snippets that have to run before dnf: kernel-install, composefs, sysroot-ro |
+| `pre/NNN-<stem>.sh` | the snippets that have to run before dnf: kernel-install, composefs, sysroot-ro (`dnf5.yaml` is in this group but carries packages only) |
 | `post/NNN-<stem>.sh` | remaining postprocess, in the reference's order |
 | `meta.json` | what was read and what was produced |
 
@@ -73,11 +74,13 @@ What it deliberately does not do:
   already built for that release; letting a manifest override it would tag one
   userspace version as another.
 - **Not modelled:** `ref`, `automatic-version-prefix` (the OCI tag replaces it),
-  `metadata`, `container-cmd`, `repos` (the base image already points dnf at
-  `fedora` and `updates`), `check-passwd`, `check-groups`,
+  `metadata`, `container-cmd`, `check-passwd`, `check-groups`,
   `ignore-removed-users`, `selinux` (a container build applies no labeling and
   bootc labels at deploy time), `documentation: true` (the rpm default, nothing
-  to switch off). `arch-include` is expanded, one platform per build. The
+  to switch off). `repos` *is* modelled: the manifests name `fedora` and
+  `updates`, those are written to `repos.txt` and passed to dnf as `--repo=`,
+  because the base image also enables `updates-archive` and
+  `fedora-cisco-openh264`. `arch-include` is expanded, one platform per build. The
   `ostree-classic.yaml` / `dnf5.yaml` split does not apply either: this build is
   only the container path, so the bootable-container side is the one expanded.
 
@@ -90,11 +93,13 @@ list of them (all must hold), and compares numbers numerically for `<`, `<=`,
 `>`, `>=`.
 
 One deliberate difference: the reference calls a name that is both a manifest
-package and an excluded one a fatal error. This repo excludes eight ibus packages
-that the official kinoite list installs anyway, so failing there would make the
-build impossible. Instead the name is dropped from the install list, the resulting
-package set is exactly the one the reference describes, and `meta.json` records
-every dropped name under `dropped_by_exclude`.
+package and an excluded one a fatal error. This repo excludes the framework plus
+the eight ibus engines `packages/common.yaml` installs on four desktops, and
+three Chinese engines on silverblue - all of which the official list installs
+anyway - so failing there would make the build impossible. Instead the name is
+dropped from the install list, which yields the package set the reference
+describes, and `meta.json` records every dropped name under
+`dropped_by_exclude`.
 
 ## compose/desktop.Containerfile
 
@@ -107,16 +112,24 @@ every dropped name under `dropped_by_exclude`.
    systemd-udev updates", so the same step also writes
    `/usr/lib/kernel/install.conf.d/50-atomic-bootc.conf` with that value; the
    file belongs to no package, so the transaction cannot rewrite it.
-2. packages — one `dnf5 install` carrying every `--exclude`. Weak dependencies
-   stay on, because that is what the official list expects: the exclusion is
-   what keeps `plasma-desktop`'s recommended ibus out.
+2. packages — one `dnf5 install` carrying every `--exclude` and, when the
+   manifest names repos, `--repo=$(paste -sd, /tmp/repos.txt)`. Weak
+   dependencies stay on, because that is what the official list expects: the
+   exclusion is what keeps `plasma-desktop`'s recommended ibus out.
 3. `post` — the rest of the manifest's postprocess, in the order the reference
    defines (the reverse of include order). `bootupd` sits here on purpose: it
    ends with `semanage permissive --noreload --add bootupd_t`, and `semanage`
    is provided by policycoreutils-python-utils, a package from the official list,
    so the snippet only works once dnf has run.
-4. delta — this repo's packages, with `install_weak_deps=False` so nine names
-   stay nine names.
+   Before the loop, a `chmod` shim goes in front of PATH. Official snippets
+   chmod paths a later desktop release stopped shipping (kinoite's
+   `/etc/xdg/PlasmaDiscoverUpdates`), and that statement kills the snippet over a
+   file that is simply not here. The shim skips only a target that does not
+   exist and hands every other call to `/usr/bin/chmod`: the official text stays
+   untouched, nothing is pre-created, and when upstream drops the statement the
+   shim is never consulted.
+4. delta — this repo's packages, with `install_weak_deps=False` so the delta
+   stays the three to ten names each patch lists.
 5. `default.target` symlink and the `wheel` group.
 6. `dnf5 clean all` plus cache and log removal, then the checks: `os-release`
    present and `ID=fedora`, `/sysroot` present, exactly one directory under
