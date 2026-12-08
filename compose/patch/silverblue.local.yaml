@@ -1,0 +1,29 @@
+# Delta for the Silverblue build.
+#
+# The official manifest is not restated here. compose/compose.sh clones the
+# atomic-desktops/config branch and compose/manifest.py expands
+# silverblue.yaml with its whole include chain; this file is merged on top of
+# the result: `packages:` appended, `exclude-packages:` accumulated. Nothing
+# official is copied into this repo, and nothing here can drift from the
+# release.
+#
+# ibus stays here. gnome-shell hard-requires ibus-libs and recommends ibus, and
+# gnome-shell-extension-ibus-font hard-requires ibus, so removing the framework
+# would be a fatal error rather than a cleanup. What goes is only the Chinese
+# part of the engine set packages/common.yaml installs: of the three names below
+# ibus-chewing and ibus-libpinyin are in the f45 silverblue manifest, and
+# ibus-table-chinese is not - it is listed anyway because dnf ignores an
+# exclusion that matches no package, and a future branch that adds the table
+# engine should not quietly bring it back. The remaining engines (anthy, hangul,
+# m17n, typing-booster) serve other languages and are left alone.
+exclude-packages:
+- ibus-chewing
+- ibus-libpinyin
+- ibus-table-chinese
+
+packages:
+# rime under ibus: the engine shows up in the GNOME input source list at first
+# login, and the first-login script selects it.
+- ibus-rime
+- librime-lua
+- librime-octagram
