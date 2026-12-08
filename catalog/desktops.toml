@@ -16,14 +16,23 @@
 # drop 的规则同样以安装期 --exclude 传给 dnf，所以即使某个包的弱依赖想把它
 # 拉回来也进不来——这样"删掉"是真的删掉，不是装完再扫一遍。
 #
-# 与官方相比固定的四处差异（每个桌面都写了同样的 drop）：
-#   kernel*        内核由 stages/kernel.Containerfile 装（OGC 6.18 + akmod）
-#   fedora-release-<variant>  不换身份包，保持通用 Fedora
-#   rpm-ostree 的桌面商店后端（plasma-discover-rpm-ostree / gnome-software-rpm-ostree）
-#                  商店走 Flatpak 后端。rpm-ostree 包本身保留，它是官方"OS 由
-#                  rpm-ostree 管、应用走 Flatpak、开发环境走 Toolbx"三件套的一环，
-#                  本机可用 kargs / override replace / cleanup 应急
-#   ibus*          输入法换成 fcitx5 + 白霜拼音 + 万象 LTS（stages/rime.Containerfile）
+# 与官方相比的差异，只做两件事：减身份包、减 ibus，其余一律照官方。
+#
+#   fedora-release-<variant>  不换身份包，保持通用 Fedora（"版本号"归你）
+#   ibus / ibus*              输入法换成 fcitx5 + 白霜拼音 + 万象 LTS
+#                             （stages/rime.Containerfile），ibus 及 8 个引擎全部移出
+#
+# 只有 kernel* 是"结构性"的例外，不是偏好：内核在 stages/kernel.Containerfile
+# 里整体替换成 OGC 6.18（先 rpm -e 官方内核，再 rm -rf /usr/lib/modules）。
+# bootc 的 lint 规则 kernel 是 fatal——"Check for multiple kernels... Only one
+# kernel is supported in an image"（crates/lib/src/lints.rs），而 desktop 段跑在
+# kernel 段之后，官方清单里不带 --exclude 就会把官方内核重新装回来，镜像里出现
+# 两个 /usr/lib/modules/*，构建在最后一步直接失败。所以 kernel* 必须留在 drop。
+#
+# 商店后端（plasma-discover-rpm-ostree / gnome-software-rpm-ostree）不再删除：
+# 官方 kinoite-shared.yaml 与 budgie-atomic-common.yaml 都是主动安装它，注释写
+# "Make sure rpm-ostree support is installed"。rpm-ostree 包既已保留，后端一并
+# 保留，Discover 里的系统更新入口才和官方一致。
 
 [kde]
 variant = "kinoite"
@@ -37,7 +46,6 @@ add = [
 
 drop = [
   "fedora-release-kinoite",
-  "plasma-discover-rpm-ostree",
   "ibus",
   "ibus*",
   "kernel*",
@@ -57,7 +65,6 @@ add = [
 
 drop = [
   "fedora-release-silverblue",
-  "gnome-software-rpm-ostree",
   "ibus",
   "ibus*",
   "kernel*",
@@ -96,7 +103,6 @@ add = [
 
 drop = [
   "fedora-release-budgie-atomic",
-  "plasma-discover-rpm-ostree",
   "ibus",
   "ibus*",
   "kernel*",
