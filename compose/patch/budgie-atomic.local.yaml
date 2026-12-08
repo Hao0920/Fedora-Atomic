@@ -7,12 +7,16 @@
 # official is copied into this repo, and nothing here can drift from the
 # release.
 #
-# Same ten ibus names as Kinoite: Budgie's own input method path does not need
-# the framework, and no package in the Budgie set requires ibus or ibus-libs in
-# Fedora 45 (only cinnamon and gnome-shell do).
+# Same nine ibus names as Kinoite: Budgie's own input method path does not need
+# the framework, and no engine is required by the Budgie set.
+#
+# `ibus-libs` stays installed on purpose. budgie-control-center carries a hard
+# file-level Requires on libibus-1.0.so.5()(64bit), which only ibus-libs
+# provides; excluding it fails the whole transaction with "package
+# budgie-control-center ... requires libibus-1.0.so.5()(64bit), but none of the
+# providers can be installed". The library brings no engine and no daemon.
 exclude-packages:
 - ibus
-- ibus-libs
 - ibus-anthy
 - ibus-chewing
 - ibus-gtk3
