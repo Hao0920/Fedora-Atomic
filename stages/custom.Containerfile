@@ -6,7 +6,10 @@
 # whole of step two and nothing else:
 #
 #   1  drop the desktop identity package (fedora-release-<variant>);
-#      fedora-release-common stays, so /usr/lib/os-release is untouched
+#      on these images /usr/lib/os-release is owned by that package, so the file
+#      is rebuilt from a copy taken before the removal, with VARIANT,
+#      VARIANT_ID, VERSION and PRETTY_NAME reading "Fedora Atomic" instead of
+#      the desktop's own name. fedora-release-common itself stays installed
 #   2  input method, two branches:
 #        fcitx5    (kinoite / sway-atomic / budgie-atomic / cosmic-atomic)
 #                  remove ibus*, install fcitx5 + the rime bridge
@@ -55,6 +58,13 @@ RUN set -eux; \
     # must not take fedora-release-common with it. ci-test installs
     # fedora-release-<variant> but no fedora-release-identity-<variant>, so the
     # second name is here only in case a compose starts shipping it.
+    #
+    # On the official desktop image /usr/lib/os-release is owned by the
+    # identity package: rpm -e takes the file with it, dnf5 is then left without
+    # a VERSION_ID, and bootc api reads the same file. Copy the content out
+    # first, and after the removal rebuild it from that copy, keeping every
+    # field the base shipped except the desktop identity.
+    if [ -e /usr/lib/os-release ]; then cp -L /usr/lib/os-release /tmp/os-release.base; fi; \
     for p in "fedora-release-${DESKTOP_RELEASE}" \
              "fedora-release-identity-${DESKTOP_RELEASE}"; do \
         if rpm -q "$p" >/dev/null 2>&1; then \
@@ -64,6 +74,24 @@ RUN set -eux; \
             echo "not present: $p"; \
         fi; \
     done; \
+    if [ ! -s /usr/lib/os-release ]; then \
+        test -s /tmp/os-release.base; \
+        ver="$(awk -F= '/^VERSION_ID=/{gsub(/"/, "", $2); print $2}' /tmp/os-release.base | head -1)"; \
+        test -n "$ver"; \
+        awk -v ver="$ver" ' \
+            /^VERSION=/     { sub(/\(.*\)/, "(Atomic)"); print; next } \
+            /^VARIANT=/     { print "VARIANT=\"Fedora Atomic\""; next } \
+            /^VARIANT_ID=/  { print "VARIANT_ID=\"atomic\""; next } \
+            /^PRETTY_NAME=/ { print "PRETTY_NAME=\"Fedora Linux " ver " (Atomic)\""; next } \
+                            { print } \
+        ' /tmp/os-release.base > /usr/lib/os-release; \
+        grep -q '^VARIANT=' /usr/lib/os-release || printf 'VARIANT="Fedora Atomic"\n' >> /usr/lib/os-release; \
+        grep -q '^VARIANT_ID=' /usr/lib/os-release || printf 'VARIANT_ID="atomic"\n' >> /usr/lib/os-release; \
+        install -d /etc; \
+        ln -sfn ../usr/lib/os-release /etc/os-release; \
+        rm -f /tmp/os-release.base; \
+        echo "os-release rebuilt: $(grep '^PRETTY_NAME' /usr/lib/os-release)"; \
+    fi; \
     test -s /usr/lib/os-release; \
     grep -q '^ID=fedora' /usr/lib/os-release; \
     # bootc-bootloaders(7): bootc recognises bootupd only when the image carries
@@ -88,7 +116,14 @@ RUN set -eux; \
         dnf5 -y --setopt=install_weak_deps=False install \
             ibus-rime librime-lua librime-octagram ;; \
       fcitx5) \
-        dnf5 -y remove 'ibus*' || { echo "ibus removal blocked by a dependency" >&2; exit 1; }; \
+        # Not every desktop ships ibus (budgie and cosmic may carry none), and
+        # dnf5 treats an empty glob as an error; only call remove when rpm
+        # actually lists a match, so a missing ibus is a no-op, not a failure.
+        if rpm -qa 'ibus*' | grep -q .; then \
+            dnf5 -y remove 'ibus*' || { echo "ibus removal blocked by a dependency" >&2; exit 1; }; \
+        else \
+            echo "no ibus packages in this image"; \
+        fi; \
         pkgs='fcitx5 fcitx5-autostart fcitx5-chinese-addons fcitx5-configtool \
               fcitx5-gtk fcitx5-qt fcitx5-rime librime-lua librime-octagram'; \
         if [ "$DESKTOP_VARIANT" = "kinoite" ]; then \
