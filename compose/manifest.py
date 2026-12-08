@@ -16,12 +16,15 @@ exclusions and the postprocess snippets are not hand-copied here, they are
 taken from the official repository for the branch being built. Nothing in this
 script rewrites official content; it only resolves what the manifest says.
 
-Semantics mirrored from rpm-ostree's treefile merge
-(rust/src/treefile.rs):
-  - `include` is resolved depth first, children before the including file
-  - vector fields (`packages`, `exclude-packages`, `postprocess`) append
-  - scalar fields stay with the deeper (including) file
-  - `conditional-include` and `arch-include` are expanded in place
+Semantics mirrored from rpm-ostree's treefile reference
+(docs/treefile.md), section `postprocess`:
+  - `postprocess` scripts in a manifest run after those in any manifest it
+    includes
+  - when several manifests are included, the ones listed later run first
+so the executed order is the reverse of the include order. `packages` and
+`exclude-packages` are sets and simply append; scalar fields stay with the
+deeper (including) file. `conditional-include` and `arch-include` are expanded
+in place, and an `if` may carry a list of conditions, all of which must hold.
 
 Not mirrored, because they are compose-only bookkeeping and have no meaning in
 a container build: `check-passwd`/`check-groups` (rpm-ostree prunes the passwd
@@ -49,8 +52,12 @@ except ImportError:  # pragma: no cover
 # Configurations that must be in place before dnf runs: dnf itself, the kernel
 # install layout (so kernel packages land in /usr/lib/modules/<kver> and not in
 # /boot, which bootc images must not carry), and the composefs/sysroot
-# declarations.
-PRE_SOURCES = {"kernel-install", "dnf5", "composefs", "sysroot-ro", "bootupd"}
+# declarations. Everything else runs after the transaction, in the order the
+# reference defines. bootupd belongs to that second group: its snippet ends in
+# `semanage permissive --noreload --add bootupd_t`, and `semanage` comes from
+# policycoreutils-python-utils, which the official package list installs and the
+# base image does not carry.
+PRE_SOURCES = {"kernel-install", "dnf5", "composefs", "sysroot-ro"}
 
 
 def fail(msg):
@@ -89,14 +96,25 @@ def bare(value):
 
 
 def eval_condition(expr, variables):
-    """Evaluate the small expression language used by conditional-include.
+    """Evaluate the expression language used by conditional-include.
 
-    Upstream only writes forms like `distro == "fedora"`,
-    `bootable_container == true` and the negation, joined by `and`/`or`. A
-    parser for that subset is enough, and anything else fails loudly instead of
+    The reference allows `==`, `!=`, `<`, `<=`, `>`, `>=` against a string, a
+    number or a boolean, joined by `and`/`or`, and it allows a list of conditions
+    of which all must hold. Anything outside that subset fails loudly instead of
     silently including or dropping a manifest.
     """
+    # A condition may also be a list, in which case every entry has to hold;
+    # that is the documented form for several variables in one entry.
+    if isinstance(expr, list):
+        return all(eval_condition(item, variables) for item in expr)
+
     text = str(expr).strip()
+
+    def number(value):
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            return None
 
     def atom(word):
         word = word.strip()
@@ -104,16 +122,22 @@ def eval_condition(expr, variables):
             return True
         if word in ("false", "False"):
             return False
-        m = re.fullmatch(r'([A-Za-z_][\w-]*)\s*(==|!=)\s*"([^"]*)"', word)
-        if not m:
-            m = re.fullmatch(r"([A-Za-z_][\w-]*)\s*(==|!=)\s*([\w.:+-]+)", word)
+        m = re.fullmatch(r'([A-Za-z_][\w-]*)\s*(==|!=|<=|>=|<|>)\s*("([^"]*)"|[\w.:+-]+)', word)
         if not m:
             fail(f"cannot evaluate condition: {expr!r}")
-        name, op, rhs = m.group(1), m.group(2), m.group(3)
+        name, op = m.group(1), m.group(2)
+        rhs = m.group(4) if m.group(4) is not None else m.group(3)
         if name not in variables:
             fail(f"condition references unknown variable {name!r} in {expr!r}")
-        lhs = bare(variables[name])
-        return lhs == rhs if op == "==" else lhs != rhs
+        lhs = variables[name]
+        if op in ("<", "<=", ">", ">="):
+            left, right = number(lhs), number(rhs)
+            if left is None or right is None:
+                fail(f"cannot compare {name}={lhs!r} with {rhs!r}: not numeric")
+            return {"<": left < right, "<=": left <= right,
+                    ">": left > right, ">=": left >= right}[op]
+        equal = bare(lhs) == rhs
+        return equal if op == "==" else not equal
 
     # Split on and/or without touching quoted strings.
     # A whitespace boundary is required: without it the "or" inside a value
@@ -128,35 +152,32 @@ def eval_condition(expr, variables):
 
 
 class Node:
-    """Accumulated manifest content, in merge order."""
+    """Package and file accumulators; postprocess order is returned separately."""
 
-    def __init__(self):
+    def __init__(self, root=""):
+        self.root = root
         self.packages = []
         self.exclude = []
-        self.postprocess = []   # (source stem, text)
         self.groups = []
         self.default_target = None
         self.files = []         # every manifest file visited, for the log
 
-    def merge(self, other):
-        self.packages += other.packages
-        self.exclude += other.exclude
-        self.postprocess += other.postprocess
-        for group in other.groups:
-            if group not in self.groups:
-                self.groups.append(group)
-        if other.default_target:
-            self.default_target = other.default_target
-        self.files += other.files
-
 
 def expand(path, variables, stack, node):
+    """Merge one manifest and everything it includes.
+
+    Returns this manifest's own postprocess block, already ordered the way the
+    reference defines it: scripts of included manifests first, and among several
+    included manifests the one listed last runs first. The caller prepends the
+    blocks of the manifests it includes, so the resulting list is in execution
+    order.
+    """
     if path in stack:
         fail(f"include loop: {' -> '.join(stack + [path])}")
     if not os.path.exists(path):
         fail(f"include not found: {path}")
     data = load(path)
-    node.files.append(os.path.basename(path))
+    node.files.append(os.path.relpath(path, node.root) if node.root else os.path.basename(path))
 
     own_vars = dict(variables)
     for key, value in (data.get("variables") or {}).items():
@@ -169,49 +190,60 @@ def expand(path, variables, stack, node):
 
     arch = bare(own_vars.get("basearch", ""))
     stem = os.path.splitext(os.path.basename(path))[0]
+    base = os.path.dirname(path)
 
-    def walk(items):
-        for item in items:
-            if isinstance(item, str):
-                child = os.path.join(os.path.dirname(path), item)
-                expand(child, own_vars, stack + [path], node)
-            elif isinstance(item, dict):
-                # An inline include may itself carry include:, as fedora.yaml's
-                # conditional blocks do not, but other manifests might.
-                if "include" in item:
-                    walk(as_list(item["include"]))
-                absorb(item, stem)
-            else:
-                fail(f"{path}: unsupported include entry {item!r}")
+    def block_of(item, label):
+        """Resolve one include entry to a postprocess block."""
+        if isinstance(item, str):
+            return expand(os.path.join(base, item), own_vars, stack + [path], node)
+        if isinstance(item, dict):
+            # An inline treefile: its own postprocess comes after whatever it
+            # includes, exactly like a manifest of its own.
+            inner = []
+            for sub in as_list(item.get("include")):
+                inner.append(block_of(sub, label))
+            out = []
+            for child in reversed(inner):
+                out += child
+            attach(item)
+            for text in as_list(item.get("postprocess")):
+                if text:
+                    out.append((label, str(text)))
+            return out
+        fail(f"{path}: unsupported include entry {item!r}")
 
-    def absorb(block, source):
+    def attach(block):
         node.packages += as_list(block.get("packages"))
         node.packages += as_list(block.get(f"packages-{arch}"))
         node.exclude += as_list(block.get("exclude-packages"))
-        for text in as_list(block.get("postprocess")):
-            if text:
-                node.postprocess.append((source, str(text)))
         for group in as_list(block.get("etc-group-members")):
             if group and group not in node.groups:
                 node.groups.append(group)
         if block.get("default_target"):
             node.default_target = block["default_target"]
 
-    # 1 - include, depth first, in the order the file lists them
-    walk(as_list(data.get("include")))
-
-    # 2 - arch-include
-    walk(as_list((data.get("arch-include") or {}).get(arch)))
-
-    # 3 - conditional-include
+    subs = []
+    for item in as_list(data.get("include")):
+        subs.append(block_of(item, stem))
+    for item in as_list((data.get("arch-include") or {}).get(arch)):
+        subs.append(block_of(item, stem))
     for entry in as_list(data.get("conditional-include")):
         if not isinstance(entry, dict) or "if" not in entry:
             fail(f"{path}: malformed conditional-include entry")
         if eval_condition(entry["if"], own_vars):
-            walk(as_list(entry.get("include")))
+            for item in as_list(entry.get("include")):
+                subs.append(block_of(item, stem))
 
-    # 4 - this file's own keys, after everything it included
-    absorb(data, stem)
+    # This file's own keys, after everything it included.
+    attach(data)
+
+    out = []
+    for child in reversed(subs):
+        out += child
+    for text in as_list(data.get("postprocess")):
+        if text:
+            out.append((stem, str(text)))
+    return out
 
 
 def main():
@@ -241,8 +273,8 @@ def main():
     if not os.path.exists(root):
         fail(f"{root} is not in this branch of the config repository")
 
-    node = Node()
-    expand(root, variables, [], node)
+    node = Node(os.path.abspath(args.config))
+    postprocess = expand(root, variables, [], node)
 
     # Our delta: what this repository adds or keeps out. The file is a plain
     # list, read the same way the official exclusion list is.
@@ -275,11 +307,13 @@ def main():
               "silently drop them)"
         )
 
-    # A package named in both `packages` and `exclude-packages` is excluded in
-    # rpm-ostree: the exclusion wins, silently. dnf5 does not treat that same
-    # combination the same way from the command line, so the overlap is taken
-    # out of the install list here. Same resulting package set, one less thing
-    # that can make the transaction fail.
+    # The reference calls a name that is both a manifest package and an excluded
+    # one a fatal error. The official kinoite list installs the same eight ibus
+    # packages this repo excludes, so failing here would make the build
+    # impossible; instead the name is dropped from the install list, which yields
+    # exactly the package set the reference describes, and meta.json records it
+    # under dropped_by_exclude. dnf5 also refuses an explicit install argument
+    # that its own --exclude covers, so the list has to be cleaned anyway.
     grabbed = sorted(set(packages) & set(exclude))
     packages = [name for name in packages if name not in set(exclude)]
 
@@ -304,7 +338,7 @@ def main():
     write("default-target.txt", [default_target])
 
     counted = {"pre": 0, "post": 0}
-    for source, text in node.postprocess:
+    for source, text in postprocess:
         stage = "pre" if source in PRE_SOURCES else "post"
         counted[stage] += 1
         name = f"{counted[stage]:03d}-{source}.sh"
@@ -342,4 +376,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-
