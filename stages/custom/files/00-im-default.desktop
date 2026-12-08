@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Set default input method
+Comment=Fills in the user-level input method configuration once
+Exec=/usr/libexec/im-default.sh
+NoDisplay=true
+X-GNOME-Autostart-enabled=true
+Terminal=false
