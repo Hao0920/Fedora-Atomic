@@ -14,7 +14,7 @@
 # So this stage does only what a manifest cannot:
 #
 #   1  export the fcitx5 im-module variables through systemd's environment.d
-#   2  wire sway's autostart to dex-autostart, which replays the XDG entries
+#   2  complete sway's XDG autostart chain, which is missing its session half
 #   3  swap the official kernel for an OGC kernel and rebuild the initramfs
 #
 # Kernel swap stays out of the manifest on purpose: exclude-packages matches
@@ -87,33 +87,25 @@ RUN set -eux; \
     install -dm0755 /etc/xdg/autostart
 
 RUN set -eux; \
-    # 2 - sway does not read XDG autostart, so fcitx5-autostart's desktop file
-    # never runs there. dex-autostart replays the entries. sway-config-fedora
-    # ships its snippets in /usr/share/sway/config.d and the main /etc/sway/config
-    # loads them automatically; /etc/sway/config.d is the same-named override
-    # layer. Write into /usr/share (packaged layout, travels with the image) and
-    # fall back to /etc only if that directory is absent. Never mkdir blind.
+    # 2 - XDG autostart on sway. sway-config-fedora ships
+    # 95-xdg-desktop-autostart.conf, which waits for a status notifier host and
+    # then starts sway-xdg-autostart.target; systemd's xdg-autostart-generator
+    # turns /etc/xdg/autostart/*.desktop (fcitx5-autostart among them) into user
+    # services behind that target. The session half is missing though:
+    # sway-systemd ships session.sh but no snippet calls it - its own copies of
+    # the config.d files are installed under /usr/share/sway-systemd, which sway
+    # never reads. Without session.sh the user manager never learns
+    # WAYLAND_DISPLAY or SWAYSOCK, and every service the target starts is blind
+    # to the compositor. So add the missing call and fail if the pieces are
+    # absent.
     if [ "$DESKTOP_VARIANT" = "sway-atomic" ]; then \
-        rpm -q dex-autostart; \
-        if command -v dex-autostart >/dev/null 2>&1; then \
-            dex_bin=dex-autostart; \
-        else \
-            dex_bin="$(rpm -ql dex-autostart | sed -n 's|^/usr/bin/||p' | head -1)"; \
-        fi; \
-        test -n "$dex_bin"; \
-        echo "sway: autostart replay binary is $dex_bin"; \
-        snip=; \
-        if [ -d /usr/share/sway/config.d ]; then \
-            snip=/usr/share/sway/config.d/70-input-method.conf; \
-        elif [ -d /etc/sway/config.d ]; then \
-            snip=/etc/sway/config.d/70-input-method.conf; \
-        fi; \
-        if [ -n "$snip" ]; then \
-            printf 'exec %s --autostart --environment sway\n' "$dex_bin" > "$snip"; \
-            echo "sway: dex wired through $snip"; \
-        else \
-            echo "sway: no config.d directory, autostart left to the user" >&2; \
-        fi; \
+        test -x /usr/libexec/sway-systemd/session.sh; \
+        test -x /usr/libexec/sway-systemd/wait-sni-ready; \
+        test -f /usr/lib/systemd/user/sway-session.target; \
+        test -f /usr/lib/systemd/user/sway-xdg-autostart.target; \
+        printf 'exec /usr/libexec/sway-systemd/session.sh\n' \
+            > /usr/share/sway/config.d/10-systemd-session.conf; \
+        cat /usr/share/sway/config.d/10-systemd-session.conf; \
     fi
 
 RUN set -eux; \
