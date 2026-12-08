@@ -1,11 +1,17 @@
 #!/usr/bin/env bash
-# Assemble one machine: official desktop image -> repos -> custom -> driver
-# -> rime -> overlay -> lint.
+# Assemble one machine on top of a composed desktop.
 #
-# Step one is the official Fedora desktop image itself. The fifteen ci-test
-# postprocess steps and the desktop package set are already inside it, so this
-# script never re-runs them. Step two is stages/custom.Containerfile: drop the
-# identity package, choose the input method, swap in the OGC kernel.
+# Step one is not this script. It runs in .github/workflows/build.yml: the
+# official atomic-desktops/config manifest is cloned, this repo's delta is
+# expanded into it, and `podman build` produces the desktop FROM
+# quay.io/fedora/fedora-bootc. That product already contains the official
+# package set and the official postprocess steps, has ibus excluded while the
+# transaction is solved with fcitx5 in its place, and leaves the rime
+# dictionaries to the rime stage below.
+#
+# Step two is this script: pull the composed desktop, then repos -> custom ->
+# driver -> rime -> overlay -> lint. Only what a manifest cannot express lives
+# in that chain, chiefly the OGC kernel swap.
 #
 # Reference: bootc-initramfs(7) "Managing the initramfs after installation",
 # bootc-compatible-images(7), bootc-bootloaders(7), bootc-package-managers(7).
@@ -20,43 +26,45 @@ Usage: bash build.sh [options]
   --machine NAME       machine block from machines.toml
   --tag TAG            image tag (default: UTC+8 date + short git sha)
   --owner NAME         registry owner
+  --compose-tag TAG    tag of the composed desktop to build on (default: --tag)
+  --stop-after STAGE   repos | custom | driver | rime | overlay
   --push               push TAG and move the channel tag
   --dry-run            print the resolved assembly and exit
-  --stop-after STAGE   repos | custom | driver | rime | overlay
   --chunkah            split the final image into rpm-level layers
-  --no-fallback        fail instead of holding back the base version when
-                       the matching OGC kernel tag does not exist yet
 
 Environment:
-  BASE                 override the machine's base image
+  BASE                 override the machine's base image (skips pulling the
+                       composed desktop)
+  COMPOSE_REGISTRY     registry holding the composed desktops (default ghcr.io/<owner>)
   CHUNKAH_IMAGE        image that provides the chunkah binary
 EOF
 }
 
 BASE_OVERRIDE="${BASE:-}"
+COMPOSE_REGISTRY="${COMPOSE_REGISTRY:-}"
 CHUNKAH_IMAGE="${CHUNKAH_IMAGE:-quay.io/fedora/fedora-bootc:latest}"
 
 MACHINE=""
 TAG=""
 OWNER=""
+COMPOSE_TAG=""
 PUSH=0
 DRY=0
 STOP_AFTER=""
 CHUNKAH=0
-FALLBACK=1
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    --machine)     MACHINE="${2:?--machine needs a value}"; shift 2 ;;
-    --tag)         TAG="${2:?--tag needs a value}"; shift 2 ;;
-    --owner)       OWNER="${2:?--owner needs a value}"; shift 2 ;;
-    --stop-after)  STOP_AFTER="${2:?--stop-after needs a value}"; shift 2 ;;
-    --push)        PUSH=1; shift ;;
-    --dry-run)     DRY=1; shift ;;
-    --chunkah)     CHUNKAH=1; shift ;;
-    --no-fallback) FALLBACK=0; shift ;;
-    -h|--help)     usage; exit 0 ;;
-    *)             echo "unknown option: $1" >&2; exit 2 ;;
+    --machine)      MACHINE="${2:?--machine needs a value}"; shift 2 ;;
+    --tag)          TAG="${2:?--tag needs a value}"; shift 2 ;;
+    --owner)        OWNER="${2:?--owner needs a value}"; shift 2 ;;
+    --compose-tag)  COMPOSE_TAG="${2:?--compose-tag needs a value}"; shift 2 ;;
+    --stop-after)   STOP_AFTER="${2:?--stop-after needs a value}"; shift 2 ;;
+    --push)         PUSH=1; shift ;;
+    --dry-run)      DRY=1; shift ;;
+    --chunkah)      CHUNKAH=1; shift ;;
+    -h|--help)      usage; exit 0 ;;
+    *)              echo "unknown option: $1" >&2; exit 2 ;;
   esac
 done
 
@@ -80,7 +88,7 @@ fi
 
 while IFS= read -r -d '' key && IFS= read -r -d '' value; do
   case "$key" in
-    MACHINE|OWNER|IMAGE|IMAGE_NAME|BASE|RELEASE|VARIANT|KERNEL_KIND|DRIVER|DRIVER_KIND|DRIVER_AKMOD|DRIVER_PKGS|DRIVER_FIRMWARE|DRIVER_CLOSED|IME|CHANNEL) ;;
+    MACHINE|OWNER|IMAGE|IMAGE_NAME|VARIANT|KERNEL_KIND|DRIVER|DRIVER_KIND|DRIVER_AKMOD|DRIVER_PKGS|DRIVER_FIRMWARE|DRIVER_CLOSED|IME|CHANNEL) ;;
     *) echo "unexpected resolver key: $key" >&2; exit 1 ;;
   esac
   printf -v "$key" '%s' "$value"
@@ -89,29 +97,36 @@ done < "$RESOLVED_FILE"
 rm -f "$RESOLVED_FILE"
 trap - EXIT
 
-if [ -n "$BASE_OVERRIDE" ]; then
-  BASE="$BASE_OVERRIDE"
-fi
-
-: "${BASE:?resolver did not provide BASE}"
 : "${IMAGE:?resolver did not provide IMAGE}"
 : "${CHANNEL:?resolver did not provide CHANNEL}"
 : "${KERNEL_KIND:?resolver did not provide KERNEL_KIND}"
+: "${VARIANT:?resolver did not provide VARIANT}"
 
 CONTAINER_PLATFORM="${CONTAINER_PLATFORM:-linux/amd64}"
 REGISTRY="ghcr.io/$OWNER"
+[ -n "$COMPOSE_REGISTRY" ] || COMPOSE_REGISTRY="$REGISTRY"
 
 [ -n "$TAG" ] || TAG="$(TZ=Asia/Shanghai date +%Y%m%d)-$(git rev-parse --short HEAD 2>/dev/null || echo dev)"
+[ -n "$COMPOSE_TAG" ] || COMPOSE_TAG="$TAG"
+
+# The composed desktop for this variant. The variant string is exactly the name
+# of the manifest file, so compose/patch/<variant>.local.yaml and this reference
+# cannot drift apart.
+COMPOSE_IMAGE="$COMPOSE_REGISTRY/fedora-atomic-compose-$VARIANT:$COMPOSE_TAG"
+if [ -n "$BASE_OVERRIDE" ]; then
+  COMPOSE_IMAGE="$BASE_OVERRIDE"
+fi
 
 # ---- Kernel tag ------------------------------------------------------------
 # OGC publishes ogc-<RELEASEVER> and ogc-lts-<RELEASEVER>, where RELEASEVER is
 # the Fedora release the akmods image was built for. There is no version-free
-# tag, so the release has to come from the base image itself.
+# tag, so the release comes from the composed desktop itself.
 #
-# OGC lags Fedora: when Fedora 46 ships and ogc-46 does not exist yet, keeping
-# :latest would pair a 46 userspace with a 45 kernel. Instead the whole machine
-# holds back at 45, which keeps the image consistent and needs no commit here.
-# Once ogc-46 appears, the next build moves by itself.
+# Holding back a release is the compose job's decision, not this script's: it
+# picks the release before cloning the manifest. By the time an image reaches
+# here the kernel for its release either exists or the build has to stop,
+# because a newer userspace on an older kernel is the one combination that must
+# never be published.
 
 ogc_repo="ghcr.io/ublue-os/akmods"
 
@@ -133,13 +148,10 @@ resolve_ogc() {
   return 1
 }
 
-base_repo="${BASE%:*}"
-
 echo "machine          $MACHINE"
 echo "image            $IMAGE:$TAG"
 echo "channel          $IMAGE:$CHANNEL"
-echo "base             $BASE"
-echo "release          $RELEASE"
+echo "base             $COMPOSE_IMAGE"
 echo "variant          $VARIANT"
 echo "kernel           $KERNEL_KIND"
 echo "driver           $DRIVER (kind=$DRIVER_KIND)"
@@ -176,9 +188,10 @@ stop_here() {
 
 platform_args=(--platform "$CONTAINER_PLATFORM")
 
-# ---- 0. Base and kernel version --------------------------------------------
+# ---- 0. Composed desktop and kernel version --------------------------------
 
-retry 3 podman pull "${platform_args[@]}" "$BASE" >/dev/null
+retry 3 podman pull "${platform_args[@]}" "$COMPOSE_IMAGE" >/dev/null
+BASE="$COMPOSE_IMAGE"
 
 release_version() {
   podman run --rm "${platform_args[@]}" --entrypoint /bin/cat "$BASE" /usr/lib/os-release 2>/dev/null |
@@ -188,12 +201,14 @@ release_version() {
 RELEASEVER="$(release_version || true)"
 if ! [[ "$RELEASEVER" =~ ^[0-9]{2}$ ]]; then
   echo "cannot read VERSION_ID from $BASE" >&2
+  echo "dnf5 reads \$releasever from the package that provides system-release," >&2
+  echo "so the composed desktop must keep one fedora-release-<variant>" >&2
   exit 1
 fi
 
 if ! parsed="$(resolve_ogc "$KERNEL_KIND" "$RELEASEVER")"; then
   echo "no $KERNEL_KIND kernel for Fedora $RELEASEVER or the two releases below" >&2
-  echo "OGC has not caught up yet; rerun later, or pass --no-fallback to fail fast" >&2
+  echo "the compose job should have held this machine at an older release" >&2
   exit 1
 fi
 KERNEL_TAG="${parsed% *}"
@@ -201,17 +216,9 @@ KERNEL_VER="${parsed#* }"
 KERNEL_IMAGE="$ogc_repo:$KERNEL_TAG"
 
 if [ "$KERNEL_VER" != "$RELEASEVER" ]; then
-  if [ "$FALLBACK" = 0 ]; then
-    echo "$KERNEL_TAG is not published; refusing to hold back to Fedora $KERNEL_VER" >&2
-    exit 1
-  fi
-  echo "OGC has no $KERNEL_KIND-$RELEASEVER; holding back at Fedora $KERNEL_VER"
-  BASE="$base_repo:$KERNEL_VER"
-  if ! manifest_exists "$BASE"; then
-    echo "base $BASE does not exist either" >&2
-    exit 1
-  fi
-  retry 3 podman pull "${platform_args[@]}" "$BASE" >/dev/null
+  echo "composed desktop is Fedora $RELEASEVER but OGC only has $KERNEL_TAG" >&2
+  echo "refusing to mix releases; the compose job should have produced a $KERNEL_VER desktop" >&2
+  exit 1
 fi
 
 echo "kernel tag       $KERNEL_TAG"
@@ -221,7 +228,7 @@ echo "kernel image     $KERNEL_IMAGE"
 # RPM Fusion does not ship in the official desktops (free vs nonfree), and the
 # driver stage needs it. Every machine installs it, driver or not.
 
-RPMFUSION_RELEASE="$KERNEL_VER"
+RPMFUSION_RELEASE="$RELEASEVER"
 
 NEXT="$REGISTRY/repos:$TAG"
 podman build "${platform_args[@]}" \
@@ -233,14 +240,15 @@ CUR="$NEXT"
 stop_here repos
 
 # ---- 2. Custom --------------------------------------------------------------
-# Identity package, input method, OGC kernel, initramfs. This is the whole of
-# step two; anything that is not an official desktop stays here.
+# OGC kernel, input method wiring, sway autostart. The input method packages and
+# the ibus exclusion are already in the composed desktop, so nothing here
+# installs or removes an engine: this stage only writes the configuration a
+# manifest cannot express.
 
 NEXT="$REGISTRY/custom:$TAG"
 podman build "${platform_args[@]}" \
   --build-arg "BASE=$CUR" \
   --build-arg "KERNEL_IMAGE=$KERNEL_IMAGE" \
-  --build-arg "DESKTOP_RELEASE=$RELEASE" \
   --build-arg "DESKTOP_VARIANT=$VARIANT" \
   --build-arg "IME=$IME" \
   -t "$NEXT" \
@@ -315,8 +323,8 @@ if [ "$CHUNKAH" = 1 ]; then
 
   retry 3 podman pull "${platform_args[@]}" "$CHUNKAH_IMAGE" >/dev/null
 
-  # The official desktop images do not carry chunkah; the bootc base image does,
-  # so the tool is taken from there rather than from the image being split.
+  # The composed desktop does not carry chunkah; the bootc base image does, so
+  # the tool is taken from there rather than from the image being split.
   echo "rechunk          chunkah $(podman run --rm "${platform_args[@]}" \
     --entrypoint /usr/bin/rpm \
     "$CHUNKAH_IMAGE" -q --qf '%{VERSION}-%{RELEASE}' chunkah)"
