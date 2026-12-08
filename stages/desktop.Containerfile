@@ -14,6 +14,7 @@ ARG GROUPS
 ARG PACKAGES
 ARG COMPONENT_PACKAGES
 ARG REMOVE
+ARG EXCLUDE
 
 # ---- 1. Desktop ------------------------------------------------------------
 # One transaction, weak deps left at dnf's default (on): part of a GNOME or KDE
@@ -36,8 +37,11 @@ RUN set -eux; \
       echo "No desktop groups or packages specified" >&2; \
       exit 1; \
     fi; \
-    dnf5 -y \
-      --exclude=kernel,kernel-core,kernel-modules,kernel-modules-core,kernel-modules-extra,kernel-devel,kernel-devel-matched,kernel-tools,kernel-tools-libs \
+    EXCLUDE_ALL="kernel,kernel-core,kernel-modules,kernel-modules-core,kernel-modules-extra,kernel-devel,kernel-devel-matched,kernel-tools,kernel-tools-libs"; \
+    if [ -n "$EXCLUDE" ]; then \
+      EXCLUDE_ALL="${EXCLUDE_ALL},$(echo "$EXCLUDE" | tr ' ' ',')"; \
+    fi; \
+    dnf5 -y --exclude="$EXCLUDE_ALL" \
       install $GROUPS $PACKAGES $COMPONENT_PACKAGES; \
     dnf5 -y clean all
 
