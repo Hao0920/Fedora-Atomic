@@ -42,10 +42,6 @@ on:
         description: "Rechunk the final image before pushing"
         type: boolean
         default: false
-      config_repo:
-        description: "Manifest repository; override to test a fork"
-        type: string
-        default: ""
 
   schedule:
     - cron: "17 19 * * *"
@@ -71,7 +67,6 @@ jobs:
       stop: ${{ steps.list.outputs.stop }}
       push: ${{ steps.list.outputs.push }}
       chunkah: ${{ steps.list.outputs.chunkah }}
-      config_repo: ${{ steps.list.outputs.config_repo }}
       base_image: ${{ steps.release.outputs.BASE_IMAGE }}
 
     steps:
@@ -89,8 +84,6 @@ jobs:
       # userspace with an older kernel, so the kernel decides the release.
       - name: Choose the release
         id: release
-        env:
-          CONFIG_REPO: ${{ inputs.config_repo || 'https://forge.fedoraproject.org/atomic-desktops/config' }}
         run: |
           set -euo pipefail
           bash compose/release.sh >> "$GITHUB_OUTPUT"
@@ -105,7 +98,6 @@ jobs:
           STOP: ${{ github.event_name == 'workflow_dispatch' && inputs.stop_after || 'all' }}
           PUSH: ${{ github.event_name != 'workflow_dispatch' || inputs.push }}
           CHUNKAH: ${{ github.event_name != 'workflow_dispatch' || inputs.chunkah }}
-          CONFIG_REPO_IN: ${{ inputs.config_repo }}
         run: |
           set -euo pipefail
 
@@ -149,9 +141,6 @@ jobs:
           echo "stop=$STOP" >> "$GITHUB_OUTPUT"
           echo "push=$PUSH" >> "$GITHUB_OUTPUT"
           echo "chunkah=$CHUNKAH" >> "$GITHUB_OUTPUT"
-
-          if [ -n "$CONFIG_REPO_IN" ]; then repo="$CONFIG_REPO_IN"; else repo="https://forge.fedoraproject.org/atomic-desktops/config"; fi
-          echo "config_repo=$repo" >> "$GITHUB_OUTPUT"
 
           echo "desktops: ${desktops[*]}"
 
@@ -210,7 +199,6 @@ jobs:
           TAG: ${{ needs.prepare.outputs.tag }}
           RELEASE: ${{ needs.prepare.outputs.release }}
           BRANCH: ${{ needs.prepare.outputs.branch }}
-          CONFIG_REPO: ${{ needs.prepare.outputs.config_repo }}
           BASE_IMAGE: ${{ needs.prepare.outputs.base_image }}
           OWNER: ${{ github.repository_owner }}
         run: |
