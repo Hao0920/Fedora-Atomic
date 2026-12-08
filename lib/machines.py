@@ -1,0 +1,161 @@
+#!/usr/bin/env python3
+"""Resolve machines.toml into the variables build.sh builds from.
+
+machines.toml names fifteen machines and the official desktop image each one
+starts from. catalog/drivers.toml holds the GPU detail. This script validates
+both and prints NUL-separated key/value pairs, which build.sh reads back.
+
+Nothing here decides package content: step one is the official image, step two
+is stages/custom.Containerfile. This script only decides which image, which
+kernel and which input method a machine gets.
+"""
+
+import argparse
+import os
+import re
+import sys
+import tomllib
+
+ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+DRIVERS_FILE = os.path.join(ROOT, "catalog", "drivers.toml")
+
+# ogc    mainline kernel from Open Gaming Collective
+# ogc-lts  the 6.18 series, needed by the closed 580 NVIDIA branch
+KERNEL_KINDS = ("ogc", "ogc-lts")
+
+# Silverblue keeps ibus because gnome-shell depends on it; everything else
+# drops ibus and uses fcitx5.
+IME_BY_VARIANT = {"silverblue": "ibus-rime"}
+DEFAULT_IME = "fcitx5"
+
+IMAGE_RE = re.compile(r"^[a-z0-9][a-z0-9._/-]*:[A-Za-z0-9._-]+$")
+
+
+def fail(message):
+    print(f"error: {message}", file=sys.stderr)
+    sys.exit(1)
+
+
+def load(path):
+    try:
+        with open(path, "rb") as handle:
+            return tomllib.load(handle)
+    except OSError as exc:
+        fail(f"cannot read {path}: {exc}")
+    except tomllib.TOMLDecodeError as exc:
+        fail(f"{path}: {exc}")
+
+
+def check_image(value, where):
+    if not isinstance(value, str) or not IMAGE_RE.match(value):
+        fail(f"{where}: image must be a repository reference with an explicit tag, got {value!r}")
+    return value
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--machine", help="machine block to build")
+    parser.add_argument("--owner", default=os.environ.get("OWNER", "local"))
+    parser.add_argument("--file", default=os.path.join(ROOT, "machines.toml"))
+    parser.add_argument("--check", action="store_true")
+    parser.add_argument("--format", choices=("nul", "text"), default="nul")
+    args = parser.parse_args()
+
+    if not re.fullmatch(r"[a-z0-9][a-z0-9._-]*", args.owner):
+        fail(f"invalid owner: {args.owner!r}")
+
+    system = load(args.file)
+    machines = system.get("machines") or {}
+    if not machines:
+        fail(f"{args.file} has no [machines.*] block")
+
+    drivers = load(DRIVERS_FILE)
+
+    # Validate the whole fleet, not just the machine being built: a broken
+    # entry elsewhere should surface on every run, not on the one day it is
+    # selected.
+    image_owner = {}
+    for name, machine in machines.items():
+        if not re.fullmatch(r"[a-z0-9][a-z0-9-]*", name):
+            fail(f"{name}: machine names must be lowercase letters, digits and dashes")
+        check_image(machine.get("image"), name)
+
+        driver = machine.get("driver")
+        if driver not in drivers:
+            fail(f"{name}: driver {driver!r} is not defined in catalog/drivers.toml")
+
+        kernel = machine.get("kernel")
+        if kernel not in KERNEL_KINDS:
+            fail(f"{name}: kernel must be one of {', '.join(KERNEL_KINDS)}, got {kernel!r}")
+
+        for field in ("release", "variant"):
+            if not machine.get(field):
+                fail(f"{name}: {field} is required")
+
+        image = f"fedora-atomic-{name}"
+        previous = image_owner.get(image)
+        if previous:
+            fail(f"{name}: image name {image} already used by {previous}")
+        image_owner[image] = name
+
+    default = (system.get("default") or {}).get("machine")
+    if default and default not in machines:
+        fail(f"default machine {default!r} is not defined")
+
+    name = args.machine or default
+    if not name:
+        fail("no --machine given and machines.toml has no default")
+    if name not in machines:
+        fail(f"unknown machine: {name}")
+
+    machine = machines[name]
+    driver_name = machine["driver"]
+    driver = drivers[driver_name]
+    variant = machine["variant"]
+
+    if args.check:
+        print(
+            f"ok: {len(machines)} machines, default {default}, "
+            f"{len(set(m.get('kernel') for m in machines.values()))} kernel kinds, "
+            f"{len(set(m.get('driver') for m in machines.values()))} drivers",
+            file=sys.stderr,
+        )
+        for item, entry in machines.items():
+            print(
+                f"  {item:24s} {entry['image']:48s} "
+                f"kernel={entry['kernel']:8s} driver={entry['driver']}",
+                file=sys.stderr,
+            )
+        return
+
+    pairs = {
+        "MACHINE": name,
+        "OWNER": args.owner,
+        "IMAGE_NAME": f"fedora-atomic-{name}",
+        "IMAGE": f"ghcr.io/{args.owner}/fedora-atomic-{name}",
+        "BASE": machine["image"],
+        "RELEASE": machine["release"],
+        "VARIANT": variant,
+        "KERNEL_KIND": machine["kernel"],
+        "DRIVER": driver_name,
+        "DRIVER_KIND": driver.get("kind", "none"),
+        "DRIVER_AKMOD": driver.get("akmod", ""),
+        "DRIVER_PKGS": " ".join(driver.get("packages", [])),
+        "DRIVER_FIRMWARE": driver.get("firmware", "keep"),
+        "DRIVER_CLOSED": "1" if driver.get("require_closed") else "0",
+        "IME": IME_BY_VARIANT.get(variant, DEFAULT_IME),
+        "CHANNEL": "latest",
+    }
+
+    if args.format == "text":
+        for key, value in pairs.items():
+            print(f"{key}={value}")
+        return
+
+    out = sys.stdout.buffer
+    for key, value in pairs.items():
+        out.write(key.encode() + b"\0" + str(value).encode() + b"\0")
+
+
+if __name__ == "__main__":
+    main()
