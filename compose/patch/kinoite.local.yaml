@@ -18,19 +18,25 @@
 # to dnf_sack_add_excludes (src/libpriv/rpmostree-core.cxx), so a glob such as
 # "ibus*" would match zero packages. Every name is spelled out.
 #
-# Why these ten: the eight ibus engines in packages/common.yaml are the reason
-# ibus lands on all five desktops. Kinoite needs none of them, and in the Fedora
-# 45 primary metadata no package in the Kinoite set requires ibus or ibus-libs -
-# the only desktop consumers are cinnamon (not installed here) and gnome-shell
-# (Silverblue only). A manifest package that hard-depends on an excluded name is
-# a fatal error (docs/treefile.md "exclude-packages"), so recommends-only users
-# such as plasma-desktop are dropped silently instead. This is exactly the case
-# that made "install ibus, then remove it" cascade into plasma-desktop under
-# dnf5's clean_requirements_on_remove; excluding at install time has no such
-# second step.
+# Why nine: the eight ibus engines in packages/common.yaml are the reason ibus
+# lands on all five desktops, and Kinoite needs none of them. `ibus` itself is
+# excluded too, so the framework daemon never runs next to fcitx5.
+#
+# `ibus-libs` is deliberately NOT excluded. plasma-desktop carries a hard
+# file-level Requires on libibus-1.0.so.5()(64bit), which only ibus-libs
+# provides. Excluding it makes dnf resolve the desktop against an impossible
+# dependency and the whole transaction fails with "package plasma-desktop ...
+# requires libibus-1.0.so.5()(64bit), but none of the providers can be
+# installed". The library alone pulls no engine and starts no daemon, so fcitx5
+# still owns the input method stack.
+#
+# A manifest package that hard-depends on an excluded name is a fatal error
+# (docs/treefile.md "exclude-packages"), so the eight engines are taken out of
+# packages.txt during expansion rather than installed and removed later;
+# removing them afterwards would cascade through
+# clean_requirements_on_remove.
 exclude-packages:
 - ibus
-- ibus-libs
 - ibus-anthy
 - ibus-chewing
 - ibus-gtk3
