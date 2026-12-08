@@ -113,19 +113,24 @@ RUN set -eux; \
 
 RUN set -eux; \
     # 3b - sway does not read XDG autostart, so fcitx5-autostart never runs
-    # there. dex replays the autostart entries; it is wired through sway's
-    # config.d only when that include exists, never by creating the directory
-    # blind. Everything else (GNOME, Plasma, Budgie, COSMIC) reads XDG
-    # autostart directly.
+    # there. dex replays the autostart entries. sway-config-fedora ships its
+    # snippets in /usr/share/sway/config.d and the main /etc/sway/config loads
+    # them automatically; /etc/sway/config.d is the same-named override layer.
+    # Write into /usr/share (packaged layout, travels with the image) and fall
+    # back to /etc only if that directory is absent. Never mkdir blind.
     if [ "$DESKTOP_VARIANT" = "sway-atomic" ]; then \
         dnf5 -y --setopt=install_weak_deps=False install dex; \
-        if grep -q 'config.d' /etc/sway/config 2>/dev/null; then \
-            install -d /etc/sway/config.d; \
-            printf '%s\n' 'exec dex --autostart --environment sway' \
-                > /etc/sway/config.d/70-input-method; \
-            echo "sway: dex wired through /etc/sway/config.d"; \
+        snip=; \
+        if [ -d /usr/share/sway/config.d ]; then \
+            snip=/usr/share/sway/config.d/70-input-method.conf; \
+        elif [ -d /etc/sway/config.d ]; then \
+            snip=/etc/sway/config.d/70-input-method.conf; \
+        fi; \
+        if [ -n "$snip" ]; then \
+            printf '%s\n' 'exec dex --autostart --environment sway' > "$snip"; \
+            echo "sway: dex wired through $snip"; \
         else \
-            echo "sway: no config.d include found, autostart left to the user" >&2; \
+            echo "sway: no config.d directory, autostart left to the user" >&2; \
         fi; \
     fi
 
