@@ -30,9 +30,12 @@ on:
           - all
           - base
           - repos
+          - official-early
           - kernel
           - driver
           - desktop
+          - rime
+          - official-late
         default: all
       push:
         description: "Push the image to ghcr.io"
