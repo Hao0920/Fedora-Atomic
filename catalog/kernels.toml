@@ -1,20 +1,33 @@
 # Kernel shelf: which kernel an assembled image boots.
 #
-# stock = the kernel that comes with the base image (Fedora Rawhide today).
-# ogc   = an Open Gaming Collective LTS kernel, pulled as a pinned rpm cache
-#         from an ublue akmods image.
+# Every machine boots an Open Gaming Collective kernel, installed by
+# stages/kernel.Containerfile from an rpm cache inside an ublue akmods image.
+# Two branches, because OGC itself keeps two:
 #
-# The NVIDIA 580 branch is the last one that supports Maxwell / Pascal / Volta,
-# and it does not build against the 7.4 DRM API (drm_fb_helper.h was moved into
-# the client library, drm_plane_funcs.reset was replaced). OGC LTS stays on the
-# 6.18 series, which 580 still builds against, and ublue keeps rebuilding 580
-# kmods for it. Only driver="nvidia-580" machines select it.
+#   ogc      the rolling OGC mainline (7.2 today). Reads the ublue rolling tag
+#            :ogc-45, so a build always picks up whatever OGC built last.
+#            Nothing to bump here when they move.
+#   ogc-lts  the OGC LTS series (6.18), same rolling idea (:ogc-lts-45). It
+#            exists because the closed NVIDIA 580 driver is the last branch
+#            supporting Maxwell / Pascal / Volta and does not build against the
+#            newer DRM API (drm_fb_helper.h moved into the client library,
+#            drm_plane_funcs.reset replaced). 6.18 is the series 580 still
+#            builds against, and ublue keeps rebuilding 580 kmods for it.
+#
+# Rolling tags mean the kernel moves without a commit in this repo. The exact
+# NEVR that landed in an image is printed by build.sh at the end of the kernel
+# stage ("kernel in image"), so every build log says what that build booted.
 
-[stock]
-kind = "stock"
-label = "Base image kernel (Fedora Rawhide)"
+[ogc]
+kind = "ogc"
+label = "OGC mainline (rolling, ublue akmods :ogc-45)"
+image = "ghcr.io/ublue-os/akmods:ogc-45"
 
 [ogc-lts]
 kind = "ogc"
-label = "OGC LTS 6.18 kernel (kernel rpms from an ublue akmods image)"
-image = "ghcr.io/ublue-os/akmods:ogc-lts-45-6.18.64-ogc1.1.fc45.x86_64"
+label = "OGC LTS 6.18 (rolling, ublue akmods :ogc-lts-45)"
+image = "ghcr.io/ublue-os/akmods:ogc-lts-45"
+
+[stock]
+kind = "stock"
+label = "Base image kernel (Fedora Rawhide) - no machine uses this now"
