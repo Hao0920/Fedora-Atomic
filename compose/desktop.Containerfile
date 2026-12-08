@@ -30,6 +30,7 @@ COPY compose/build/post/ /tmp/pp/post/
 COPY compose/build/packages.txt /tmp/packages.txt
 COPY compose/build/delta-packages.txt /tmp/delta-packages.txt
 COPY compose/build/exclude.txt /tmp/exclude.txt
+COPY compose/build/repos.txt /tmp/repos.txt
 COPY compose/build/groups.txt /tmp/groups.txt
 COPY compose/build/default-target.txt /tmp/default-target.txt
 
@@ -67,11 +68,25 @@ RUN set -eux; \
 # would quietly change the whole package set rather than just the exclusions.
 #
 # The treefile reference calls a name that is both a manifest package and an
-# excluded one a fatal error. The official lists already name the same eight
-# ibus packages this repo excludes, so manifest.py takes those out of
-# packages.txt and records them in meta.json instead of failing - the resulting
-# package set is the one the reference describes, and the build stays possible.
+# excluded one a fatal error. The official lists already name the eight ibus
+# engines this repo excludes; `ibus` itself is excluded too, though the official
+# list does not name it. Either way manifest.py takes the overlapping names out
+# of packages.txt and records them in meta.json instead of failing - the
+# resulting package set is the one the reference describes, and the build stays
+# possible.
+#
+# The `repos` field is applied too. The reference says: "Names of yum
+# repositories to use ... If missing, all yum repos enabled by default are used."
+# The manifests name fedora and updates; the base image also ships
+# updates-archive and fedora-cisco-openh264 enabled, so without this restriction
+# dnf could resolve a dependency against a package that upstream already
+# replaced. dnf5(8) `--repo` means "Enable just specified repositories", which is
+# exactly the same set.
 RUN set -eux; \
+    repo_args=; \
+    if [ -s /tmp/repos.txt ]; then \
+        repo_args="--repo=$(paste -sd, /tmp/repos.txt)"; \
+    fi; \
     exclude_args=; \
     while IFS= read -r pkg; do \
         [ -n "$pkg" ] || continue; \
@@ -79,8 +94,8 @@ RUN set -eux; \
     done < /tmp/exclude.txt; \
     set -- $(cat /tmp/packages.txt); \
     test "$#" -gt 0; \
-    echo "installing $# packages, ${exclude_args:-no exclusions}"; \
-    dnf5 install -y $exclude_args "$@"; \
+    echo "installing $# packages from ${repo_args:-all enabled repos}, ${exclude_args:-no exclusions}"; \
+    dnf5 install -y $repo_args $exclude_args "$@"; \
     dnf5 -y clean all
 
 # 3 - the manifest's postprocess snippets, in the order the treefile reference
@@ -153,7 +168,7 @@ RUN set -eux; \
 # the pre pass guarantees; the checks below fail loudly if that stopped holding.
 RUN set -eux; \
     rm -rf /tmp/pp /tmp/packages.txt /tmp/delta-packages.txt /tmp/exclude.txt \
-           /tmp/groups.txt /tmp/default-target.txt /tmp/meta.json; \
+           /tmp/repos.txt /tmp/groups.txt /tmp/default-target.txt /tmp/meta.json; \
     dnf5 -y clean all; \
     rm -rf /var/cache/dnf /var/cache/libdnf5 /var/lib/dnf \
            /var/log/dnf5.log* /var/log/dnf.log* /var/log/hawkey.log*; \
