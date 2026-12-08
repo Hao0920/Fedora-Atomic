@@ -41,15 +41,23 @@ ENV SYSTEMD_OFFLINE=1
 #
 # kernel-install.yaml is here and not later because it writes
 # /usr/lib/kernel/install.conf (layout=ostree) and installonlypkgs=''; without
-# it the kernel package's postinstall would try to write /boot, which a bootc
-# image must not carry, and dnf would keep every kernel it ever saw. The same
-# file also has to be in place before dnf installs anything, so it cannot wait
-# for the post pass.
+# it the kernel package's postinstall would run kernel-install with the default
+# layout and write /boot, which a bootc image must not carry, and dnf would
+# keep every kernel it ever saw. Both have to be in place before dnf touches
+# anything, so neither can wait for the post pass.
+#
+# The treefile reference, field `boot-location`, says the layout should also go
+# into /usr/lib/kernel/install.conf.d/ rather than only install.conf, "to avoid
+# being overwritten by systemd-udev updates". The drop-in below carries the same
+# value and belongs to no package, so whatever dnf rewrites in install.conf
+# during the transaction, the kernel still lands in /usr/lib/modules.
 RUN set -eux; \
     for s in /tmp/pp/pre/*.sh; do \
         echo "=== pre $s ==="; \
         bash "$s" || { echo "FAILED pre $s" >&2; [ "$PP_TOLERATE" = 1 ] || exit 1; }; \
-    done
+    done; \
+    install -dm0755 /usr/lib/kernel/install.conf.d; \
+    printf 'layout=ostree\n' > /usr/lib/kernel/install.conf.d/50-atomic-bootc.conf
 
 # 2 - the manifest's package set.
 #
@@ -57,6 +65,12 @@ RUN set -eux; \
 # relies on exclude-packages to keep recommends out of the image (that is how
 # plasma-desktop's "recommends: ibus" stays out), so turning weak deps off here
 # would quietly change the whole package set rather than just the exclusions.
+#
+# The treefile reference calls a name that is both a manifest package and an
+# excluded one a fatal error. The official lists already name the same eight
+# ibus packages this repo excludes, so manifest.py takes those out of
+# packages.txt and records them in meta.json instead of failing - the resulting
+# package set is the one the reference describes, and the build stays possible.
 RUN set -eux; \
     exclude_args=; \
     while IFS= read -r pkg; do \
@@ -69,10 +83,17 @@ RUN set -eux; \
     dnf5 install -y $exclude_args "$@"; \
     dnf5 -y clean all
 
-# 3 - the manifest's postprocess snippets, in manifest merge order
-# (deepest include first, the including file last). This is the same order
-# rpm-ostree applies them in, so a snippet that patches a file another snippet
-# installed still sees it.
+# 3 - the manifest's postprocess snippets, in the order the treefile reference
+# defines for `postprocess`: a snippet in an included manifest runs before one
+# in the manifest that includes it, and when one manifest includes several, the
+# later listed one runs first - so execution order is the reverse of include
+# order. compose/manifest.py already writes them in that order, which means this
+# loop only has to run them by filename.
+#
+# bootupd is in this pass rather than the pre pass: its last line is
+# `semanage permissive --noreload --add bootupd_t`, and semanage comes from
+# policycoreutils-python-utils, a package on the official list. Run it before
+# the transaction and the build stops on "semanage: command not found".
 RUN set -eux; \
     for s in /tmp/pp/post/*.sh; do \
         echo "=== post $s ==="; \
