@@ -503,6 +503,11 @@ def main():
     parser.add_argument("--owner")
     parser.add_argument("--check", action="store_true")
     parser.add_argument(
+        "--verify",
+        action="store_true",
+        help="print the two-step package math for one desktop and exit",
+    )
+    parser.add_argument(
         "--format",
         choices=("shell", "nul"),
         default="shell",
@@ -634,6 +639,28 @@ def main():
             f"{len(desktop_packages)} after add/drop",
             file=sys.stderr,
         )
+
+        # Two-step audit: step 1 is upstream verbatim, step 2 is this repo's
+        # add/drop applied to it. Printed only on request, never during a build.
+        if args.verify:
+            print(f"desktop          {machine['desktop']}  (variant {variant})")
+            print(f"manifests        {', '.join(['packages/' + variant + '.yaml'] + list(desktop.get('extra_manifests', [])))}")
+            print(f"step 1 baseline  {len(official)} packages  (upstream, untouched)")
+            print(f"                 upstream exclude lists {len(official_exclude)} entries")
+            for pattern in desktop.get("drop", []):
+                hits = sorted(
+                    candidate
+                    for candidate in official
+                    if fnmatch.fnmatchcase(candidate, pattern)
+                )
+                label = f"drop {pattern}"
+                print(f"step 2           - {label:<32} {len(hits):>3}")
+                if hits:
+                    print(f"                   {' '.join(hits)}")
+            for package in desktop.get("add", []):
+                print(f"step 2           + add {package}")
+            print(f"step 2 result    {len(desktop_packages)} packages")
+            return
     else:
         desktop_packages = list(desktop.get("packages", []))
         desktop_exclude = []
