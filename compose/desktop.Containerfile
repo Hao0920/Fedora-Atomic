@@ -1,0 +1,121 @@
+# syntax=docker/dockerfile:1
+# First stage: build one desktop from the official manifest, container-native.
+#
+# This is the shape Fedora is moving to. `rpm-ostree compose` in a Koji root
+# task produced the Atomic Desktops bootable containers so far; the F46 change
+# "Build Atomic Desktops bootable container images with Konflux" replaces that
+# with a full container native build flow, and the F45 "AtomicUnifiedPipeline"
+# change describes every `fedora-derived` variant as building FROM fedora-bootc.
+# So: FROM the Fedora bootc base, install the manifest's package set, run the
+# manifest's postprocess snippets, add this repo's delta.
+#
+# Everything the manifest says is read at build time by compose/manifest.py and
+# handed over as flat files. Nothing official is rewritten or copied into this
+# repository, and there is no hand-maintained package list to drift from the
+# release.
+#
+# Reference: bootc-compatible-images(7), bootc-filesystem(7),
+# bootc-package-managers(7) "install then clean", bootc-bootloaders(7).
+
+ARG BASE
+FROM ${BASE}
+
+ARG VARIANT
+# 0 fails the build on the first postprocess error; 1 records it and continues,
+# which is what a first run against a new release needs.
+ARG PP_TOLERATE=0
+
+COPY compose/build/pre/ /tmp/pp/pre/
+COPY compose/build/post/ /tmp/pp/post/
+COPY compose/build/packages.txt /tmp/packages.txt
+COPY compose/build/delta-packages.txt /tmp/delta-packages.txt
+COPY compose/build/exclude.txt /tmp/exclude.txt
+COPY compose/build/groups.txt /tmp/groups.txt
+COPY compose/build/default-target.txt /tmp/default-target.txt
+
+# systemd's own offline switch. postprocess runs `systemctl preset-all`, which
+# otherwise tries to talk to a PID 1 that does not exist inside a container.
+ENV SYSTEMD_OFFLINE=1
+
+# 1 - the manifest's pre-install configuration.
+#
+# kernel-install.yaml is here and not later because it writes
+# /usr/lib/kernel/install.conf (layout=ostree) and installonlypkgs=''; without
+# it the kernel package's postinstall would try to write /boot, which a bootc
+# image must not carry, and dnf would keep every kernel it ever saw. The same
+# file also has to be in place before dnf installs anything, so it cannot wait
+# for the post pass.
+RUN set -eux; \
+    for s in /tmp/pp/pre/*.sh; do \
+        echo "=== pre $s ==="; \
+        bash "$s" || { echo "FAILED pre $s" >&2; [ "$PP_TOLERATE" = 1 ] || exit 1; }; \
+    done
+
+# 2 - the manifest's package set.
+#
+# dnf runs with its defaults, weak dependencies included: the official list
+# relies on exclude-packages to keep recommends out of the image (that is how
+# plasma-desktop's "recommends: ibus" stays out), so turning weak deps off here
+# would quietly change the whole package set rather than just the exclusions.
+RUN set -eux; \
+    exclude_args=; \
+    while IFS= read -r pkg; do \
+        [ -n "$pkg" ] || continue; \
+        exclude_args="$exclude_args --exclude=$pkg"; \
+    done < /tmp/exclude.txt; \
+    set -- $(cat /tmp/packages.txt); \
+    test "$#" -gt 0; \
+    echo "installing $# packages, ${exclude_args:-no exclusions}"; \
+    dnf5 install -y $exclude_args "$@"; \
+    dnf5 -y clean all
+
+# 3 - the manifest's postprocess snippets, in manifest merge order
+# (deepest include first, the including file last). This is the same order
+# rpm-ostree applies them in, so a snippet that patches a file another snippet
+# installed still sees it.
+RUN set -eux; \
+    for s in /tmp/pp/post/*.sh; do \
+        echo "=== post $s ==="; \
+        bash "$s" || { echo "FAILED post $s" >&2; [ "$PP_TOLERATE" = 1 ] || exit 1; }; \
+    done
+
+# 4 - this repo's delta: fcitx5 and its rime bridge on four desktops,
+# ibus-rime on silverblue. Weak deps are off here so the delta stays the nine
+# or ten packages it names instead of pulling a second input method stack back
+# in through recommends.
+RUN set -eux; \
+    if [ -s /tmp/delta-packages.txt ]; then \
+        set -- $(cat /tmp/delta-packages.txt); \
+        echo "delta: $# packages"; \
+        dnf5 install -y --setopt=install_weak_deps=False "$@"; \
+    fi; \
+    dnf5 -y clean all
+
+# 5 - default target and group membership the manifest asks for
+RUN set -eux; \
+    target="$(head -1 /tmp/default-target.txt)"; \
+    test -n "$target"; \
+    test -f "/usr/lib/systemd/system/$target"; \
+    ln -sfn "/usr/lib/systemd/system/$target" /etc/systemd/system/default.target; \
+    if grep -qx wheel /tmp/groups.txt 2>/dev/null; then \
+        getent group wheel >/dev/null || groupadd -r wheel; \
+    fi
+
+# 6 - verify what the manifest is expected to have produced, then clean.
+#
+# bootc-package-managers(7): an image should not carry the cache or the logs of
+# its own build. bootc lint checks var-log for exactly this. bootc-initramfs(7)
+# asks for exactly one kernel directory, which is what installonlypkgs='' from
+# the pre pass guarantees; the checks below fail loudly if that stopped holding.
+RUN set -eux; \
+    rm -rf /tmp/pp /tmp/packages.txt /tmp/delta-packages.txt /tmp/exclude.txt \
+           /tmp/groups.txt /tmp/default-target.txt /tmp/meta.json; \
+    dnf5 -y clean all; \
+    rm -rf /var/cache/dnf /var/cache/libdnf5 /var/lib/dnf \
+           /var/log/dnf5.log* /var/log/dnf.log* /var/log/hawkey.log*; \
+    test -s /usr/lib/os-release; \
+    grep -q '^ID=fedora' /usr/lib/os-release; \
+    test -d /sysroot; \
+    test -d /usr/lib/modules; \
+    test "$(find /usr/lib/modules -mindepth 1 -maxdepth 1 -type d | wc -l)" -eq 1; \
+    test -s "/usr/lib/modules/$(ls /usr/lib/modules | head -1)/vmlinuz"
