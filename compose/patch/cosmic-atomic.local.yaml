@@ -1,0 +1,35 @@
+# Delta for the Cosmic Atomic build.
+#
+# The official manifest is not restated here. compose/compose.sh clones the
+# atomic-desktops/config branch and compose/manifest.py expands
+# cosmic-atomic.yaml with its whole include chain; this file is merged on top of
+# the result: `packages:` appended, `exclude-packages:` accumulated. Nothing
+# official is copied into this repo, and nothing here can drift from the
+# release.
+#
+# Same ten ibus names as Kinoite. Cosmic ships no GNOME or Cinnamon component,
+# and in the Fedora 45 primary metadata nothing in its set requires ibus or
+# ibus-libs.
+exclude-packages:
+- ibus
+- ibus-libs
+- ibus-anthy
+- ibus-chewing
+- ibus-gtk3
+- ibus-gtk4
+- ibus-hangul
+- ibus-libpinyin
+- ibus-m17n
+- ibus-typing-booster
+
+packages:
+# fcitx5 becomes the only input method framework on this desktop.
+- fcitx5
+- fcitx5-autostart
+- fcitx5-chinese-addons
+- fcitx5-configtool
+- fcitx5-gtk
+- fcitx5-qt
+- fcitx5-rime
+- librime-lua
+- librime-octagram
