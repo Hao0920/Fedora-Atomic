@@ -13,6 +13,6 @@
 ARG BASE
 FROM ${BASE}
 
-COPY stages/official/files/ /tmp/official/
+COPY late.sh /tmp/official/late.sh
 
 RUN bash /tmp/official/late.sh && rm -rf /tmp/official

@@ -1,8 +1,8 @@
 # stage: official configuration, part 1 (before the kernel swap).
 #
 # Reproduces Fedora's own ci-test manifests verbatim, item by item. The
-# scripts live in stages/official/files/ so each one can be diffed against
-# the upstream YAML it came from:
+# script is the repository-root file early.sh (late.sh for part 2), so each
+# block inside it can be diffed against the upstream YAML it came from:
 #
 #   common.yaml                        journald persistent, glibc, loader, cups
 #   initramfs.yaml                     dracut.conf.d/20-atomic-*.conf
@@ -21,6 +21,6 @@
 ARG BASE
 FROM ${BASE}
 
-COPY stages/official/files/ /tmp/official/
+COPY early.sh /tmp/official/early.sh
 
 RUN bash /tmp/official/early.sh && rm -rf /tmp/official
