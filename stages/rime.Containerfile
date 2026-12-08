@@ -83,5 +83,8 @@ RUN set -eux; \
         > "$RIME_DIR/$id.custom.yaml"; \
     done
 
-RUN bootc container lint --fatal-warnings --skip sysusers --skip var-tmpfiles \
-      --skip nonempty-run-tmp --skip nonempty-boot
+# No `bootc container lint` in this stage. This file is stage 4/5 and the
+# overlay stage comes after it, so a lint here would judge an image that is not
+# final yet. The check runs in build.sh step 6, on the composed image after
+# every stage has written - the place bootc-compatible-images(7) is talking
+# about.

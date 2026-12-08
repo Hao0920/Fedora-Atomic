@@ -14,7 +14,7 @@
 # So this stage does only what a manifest cannot:
 #
 #   1  export the fcitx5 im-module variables through systemd's environment.d
-#   2  wire sway's autostart to dex, which replays the XDG entries
+#   2  wire sway's autostart to dex-autostart, which replays the XDG entries
 #   3  swap the official kernel for an OGC kernel and rebuild the initramfs
 #
 # Kernel swap stays out of the manifest on purpose: exclude-packages matches
