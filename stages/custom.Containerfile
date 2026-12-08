@@ -33,6 +33,15 @@ ARG IME=fcitx5
 FROM ${KERNEL_IMAGE} AS kernel-cache
 FROM ${BASE}
 
+# Re-declare the stage-local arguments. An ARG written before the first FROM
+# lives outside every stage and is invisible to RUN (dockerfile(1), "Understand
+# how ARG and FROM interact"); the --build-arg values still arrive, they just
+# have no name to bind to. BASE and KERNEL_IMAGE stay out: they are only read by
+# FROM, where the global form is the correct one.
+ARG DESKTOP_RELEASE
+ARG DESKTOP_VARIANT
+ARG IME=fcitx5
+
 COPY --from=kernel-cache /kernel-rpms /tmp/kernel-rpms
 
 # First-login input method setup: the same script serves both branches, with
