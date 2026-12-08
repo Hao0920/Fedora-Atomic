@@ -1,19 +1,27 @@
 # The fleet: five desktops x three GPU shelves = fifteen images.
 #
-# Every machine starts FROM an official Fedora desktop image, not from a
-# hand-assembled package list. The image already contains the official package
-# set and the fifteen upstream postprocess steps, so "step one" is the image
-# itself; this repo only adds the custom layer on top.
+# Every machine names a desktop variant. That variant is the manifest file in
+# the official atomic-desktops/config repository (kinoite.yaml, silverblue.yaml,
+# sway-atomic.yaml, budgie-atomic.yaml, cosmic-atomic.yaml), and it is also the
+# composed image the workflow produces before this machine is built:
 #
-#   image   official desktop image. :latest moves with the current stable
-#           release, so 45 -> 46 needs no edit here.
-#   kernel  ogc or ogc-lts. build.sh resolves it to ghcr.io/ublue-os/akmods:
-#           <kernel>-<RELEASEVER> and fails if that tag does not exist yet,
-#           rather than silently pairing an older kernel with a newer userspace.
-#   driver  none | nvidia-580 | nvidia-620, defined in catalog/drivers.toml.
+#   compose   clone the official manifest for the release the OGC kernel exists
+#             in, expand it with compose/patch/<variant>.local.yaml, then
+#             `podman build` a bootc image FROM quay.io/fedora/fedora-bootc
+#   build     pull that composed desktop, then repos -> custom -> driver ->
+#             rime -> overlay -> lint
 #
-# cosmic-atomic only exists in the fedora-ostree-desktops namespace and has no
-# :latest tag, so it pins :45 until upstream publishes one.
+# No quay.io tag appears anywhere: the desktop comes from the manifest, so
+# moving 45 -> 46 is the compose job's release selection, not an edit here.
+# cosmic-atomic is no exception any more - it used to be pinned to :45 only
+# because the published image had no :latest, and composing removes that limit.
+#
+#   variant  the five official desktop manifests
+#   kernel   ogc or ogc-lts. build.sh resolves it to
+#            ghcr.io/ublue-os/akmods:<kernel>-<RELEASEVER> and fails if that tag
+#            does not exist, rather than silently pairing an older kernel with a
+#            newer userspace.
+#   driver   none | nvidia-580 | nvidia-620, defined in catalog/drivers.toml.
 
 [default]
 machine = "kde-nvidia-legacy"
@@ -21,36 +29,26 @@ machine = "kde-nvidia-legacy"
 # --- AMD / Intel: in-kernel amdgpu / i915 + Mesa -------------------------
 
 [machines.kde]
-image = "quay.io/fedora/fedora-kinoite:latest"
-release = "kinoite"
 variant = "kinoite"
 kernel = "ogc"
 driver = "none"
 
 [machines.gnome]
-image = "quay.io/fedora/fedora-silverblue:latest"
-release = "silverblue"
 variant = "silverblue"
 kernel = "ogc"
 driver = "none"
 
 [machines.sway]
-image = "quay.io/fedora/fedora-sway-atomic:latest"
-release = "sway-atomic"
 variant = "sway-atomic"
 kernel = "ogc"
 driver = "none"
 
 [machines.budgie]
-image = "quay.io/fedora/fedora-budgie-atomic:latest"
-release = "budgie-atomic"
 variant = "budgie-atomic"
 kernel = "ogc"
 driver = "none"
 
 [machines.cosmic]
-image = "quay.io/fedora-ostree-desktops/cosmic-atomic:45"
-release = "cosmic-atomic"
 variant = "cosmic-atomic"
 kernel = "ogc"
 driver = "none"
@@ -58,36 +56,26 @@ driver = "none"
 # --- GTX 10xx / Pascal / Volta: closed 580 branch, LTS kernel ------------
 
 [machines.kde-nvidia-legacy]
-image = "quay.io/fedora/fedora-kinoite:latest"
-release = "kinoite"
 variant = "kinoite"
 kernel = "ogc-lts"
 driver = "nvidia-580"
 
 [machines.gnome-nvidia-legacy]
-image = "quay.io/fedora/fedora-silverblue:latest"
-release = "silverblue"
 variant = "silverblue"
 kernel = "ogc-lts"
 driver = "nvidia-580"
 
 [machines.sway-nvidia-legacy]
-image = "quay.io/fedora/fedora-sway-atomic:latest"
-release = "sway-atomic"
 variant = "sway-atomic"
 kernel = "ogc-lts"
 driver = "nvidia-580"
 
 [machines.budgie-nvidia-legacy]
-image = "quay.io/fedora/fedora-budgie-atomic:latest"
-release = "budgie-atomic"
 variant = "budgie-atomic"
 kernel = "ogc-lts"
 driver = "nvidia-580"
 
 [machines.cosmic-nvidia-legacy]
-image = "quay.io/fedora-ostree-desktops/cosmic-atomic:45"
-release = "cosmic-atomic"
 variant = "cosmic-atomic"
 kernel = "ogc-lts"
 driver = "nvidia-580"
@@ -95,37 +83,26 @@ driver = "nvidia-580"
 # --- GTX 16xx / RTX 20xx and newer: 620 branch ----------------------------
 
 [machines.kde-nvidia]
-image = "quay.io/fedora/fedora-kinoite:latest"
-release = "kinoite"
 variant = "kinoite"
 kernel = "ogc"
 driver = "nvidia-620"
 
 [machines.gnome-nvidia]
-image = "quay.io/fedora/fedora-silverblue:latest"
-release = "silverblue"
 variant = "silverblue"
 kernel = "ogc"
 driver = "nvidia-620"
 
 [machines.sway-nvidia]
-image = "quay.io/fedora/fedora-sway-atomic:latest"
-release = "sway-atomic"
 variant = "sway-atomic"
 kernel = "ogc"
 driver = "nvidia-620"
 
 [machines.budgie-nvidia]
-image = "quay.io/fedora/fedora-budgie-atomic:latest"
-release = "budgie-atomic"
 variant = "budgie-atomic"
 kernel = "ogc"
 driver = "nvidia-620"
 
 [machines.cosmic-nvidia]
-image = "quay.io/fedora-ostree-desktops/cosmic-atomic:45"
-release = "cosmic-atomic"
 variant = "cosmic-atomic"
 kernel = "ogc"
 driver = "nvidia-620"
-
