@@ -13,7 +13,8 @@ Usage: bash build.sh [options]
   --owner NAME         registry owner
   --push               push TAG and move the configured channel tag
   --dry-run            print the resolved assembly and exit
-  --stop-after STAGE   base | repos | kernel | driver | desktop | rime
+  --stop-after STAGE   base | repos | official-early | kernel | driver |
+                       desktop | rime | official-late
   --chunkah            split the final image into rpm-level layers
 
 Environment:
@@ -73,9 +74,10 @@ while [ $# -gt 0 ]; do
 done
 
 case "${STOP_AFTER:-all}" in
-  all|base|repos|kernel|driver|desktop|rime) ;;
+  all|base|repos|official-early|kernel|driver|desktop|rime|official-late) ;;
   *)
-    echo "--stop-after accepts base, repos, kernel, driver, desktop or rime" >&2
+    echo "--stop-after accepts base, repos, official-early, kernel, driver," \
+         "desktop, rime or official-late" >&2
     exit 2
     ;;
 esac
@@ -232,7 +234,24 @@ CUR="$NEXT"
 
 stop_here repos
 
-# ---- 3. Kernel --------------------------------------------------------------
+# ---- 3. Official configuration, part 1 -------------------------------------
+# Fedora's own ci-test postprocess, the half that must land before dracut
+# regenerates the initramfs: dracut drop-ins, prepare-root.conf, install.conf,
+# the bootupd package, third-party repo cleanup.
+
+NEXT="$REGISTRY/official-early:$TAG"
+
+podman build \
+  --platform "$CONTAINER_PLATFORM" \
+  --build-arg "BASE=$CUR" \
+  -t "$NEXT" \
+  -f stages/official-early.Containerfile .
+
+CUR="$NEXT"
+
+stop_here official-early
+
+# ---- 4. Kernel --------------------------------------------------------------
 
 if [ "$KERNEL_KIND" = "ogc" ]; then
   NEXT="$REGISTRY/kernel-$KERNEL:$TAG"
@@ -249,7 +268,7 @@ fi
 
 stop_here kernel
 
-# ---- 4. Driver --------------------------------------------------------------
+# ---- 5. Driver --------------------------------------------------------------
 
 if [ "$DRIVER_KIND" = "nvidia" ]; then
   NEXT="$REGISTRY/driver-$DRIVER:$TAG"
@@ -269,7 +288,7 @@ fi
 
 stop_here driver
 
-# ---- 5. Desktop -------------------------------------------------------------
+# ---- 6. Desktop -------------------------------------------------------------
 
 NEXT="$IMAGE:raw-$TAG"
 
@@ -288,7 +307,7 @@ CUR="$NEXT"
 
 stop_here desktop
 
-# ---- 6. Rime ----------------------------------------------------------------
+# ---- 7. Rime ----------------------------------------------------------------
 
 NEXT="$REGISTRY/rime:$TAG"
 
@@ -302,7 +321,23 @@ CUR="$NEXT"
 
 stop_here rime
 
-# ---- 7. Overlay -------------------------------------------------------------
+# ---- 8. Official configuration, part 2 -------------------------------------
+# The rest of the ci-test postprocess: bootupd metadata for the kernel we just
+# installed, preset-all, appstream/mandb workaround services, strict lint.
+
+NEXT="$REGISTRY/official-late:$TAG"
+
+podman build \
+  --platform "$CONTAINER_PLATFORM" \
+  --build-arg "BASE=$CUR" \
+  -t "$NEXT" \
+  -f stages/official-late.Containerfile .
+
+CUR="$NEXT"
+
+stop_here official-late
+
+# ---- 9. Overlay -------------------------------------------------------------
 
 if [ -n "$OVERLAY_FILES" ]; then
   NEXT="$REGISTRY/overlay:$TAG"
@@ -316,7 +351,7 @@ if [ -n "$OVERLAY_FILES" ]; then
   CUR="$NEXT"
 fi
 
-# ---- 8. Chunkah (optional) --------------------------------------------------
+# ---- 10. Chunkah (optional) --------------------------------------------------
 
 FINAL="$CUR"
 
@@ -381,7 +416,7 @@ if [ "$CHUNKAH" = 1 ]; then
 
 fi
 
-# ---- 9. Final tags ----------------------------------------------------------
+# ---- 11. Final tags ----------------------------------------------------------
 
 podman tag "$FINAL" "$IMAGE:$TAG"
 podman tag "$FINAL" "$IMAGE:$CHANNEL"
@@ -392,7 +427,7 @@ if [ "$PUSH" = 0 ]; then
   exit 0
 fi
 
-# ---- 10. Push ---------------------------------------------------------------
+# ---- 12. Push ---------------------------------------------------------------
 
 retry 3 podman push "$IMAGE:$TAG"
 retry 3 podman push "$IMAGE:$CHANNEL"
