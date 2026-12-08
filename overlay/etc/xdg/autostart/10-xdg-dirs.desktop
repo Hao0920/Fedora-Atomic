@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Set home directory names
+Comment=Create the standard home directories under their Linux names
+Exec=/bin/sh /usr/libexec/xdg-dirs.sh
+NoDisplay=true
+X-GNOME-Autostart-enabled=true
+Terminal=false
