@@ -55,14 +55,24 @@ def check_image(value, where):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--machine", help="machine block to build")
-    parser.add_argument("--owner", default=os.environ.get("OWNER", "local"))
+    parser.add_argument(
+        "--owner",
+        default=os.environ.get("OWNER") or "local",
+        help="registry owner; lowercased, because a repository name component "
+             "is [a-z0-9] only (distribution/reference regexp.go)",
+    )
     parser.add_argument("--file", default=os.path.join(ROOT, "machines.toml"))
     parser.add_argument("--check", action="store_true")
     parser.add_argument("--format", choices=("nul", "text"), default="nul")
     args = parser.parse_args()
 
-    if not re.fullmatch(r"[a-z0-9][a-z0-9._-]*", args.owner):
-        fail(f"invalid owner: {args.owner!r}")
+    # github.repository_owner keeps the case chosen at signup ("Hao0920"),
+    # while a registry path component may only hold [a-z0-9]. Fold the case
+    # once, at the entry point, so every consumer downstream (IMAGE, ghcr
+    # login, tags) sees the same spelling. GitHub account names are
+    # case-insensitive, so the fold cannot select a different account.
+    given_owner = args.owner
+    args.owner = args.owner.strip().lower()
 
     system = load(args.file)
     machines = system.get("machines") or {}
@@ -127,6 +137,12 @@ def main():
                 file=sys.stderr,
             )
         return
+
+    # --check reads machines.toml and drivers.toml only; it must not fail on
+    # the spelling of an owner it never uses. The owner is checked here, past
+    # that return, on the folded value, so the message can show both spellings.
+    if not re.fullmatch(r"[a-z0-9][a-z0-9._-]*", args.owner):
+        fail(f"invalid owner: {given_owner!r} (folded to {args.owner!r})")
 
     pairs = {
         "MACHINE": name,
