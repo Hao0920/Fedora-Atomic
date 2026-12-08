@@ -1,4 +1,4 @@
-# stage 4/6: NVIDIA driver block.
+# stage 3/5: NVIDIA driver block.
 
 ARG BASE
 FROM ${BASE}
