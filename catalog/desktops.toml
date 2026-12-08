@@ -19,7 +19,10 @@
 # 与官方相比固定的四处差异（每个桌面都写了同样的 drop）：
 #   kernel*        内核由 stages/kernel.Containerfile 装（OGC 6.18 + akmod）
 #   fedora-release-<variant>  不换身份包，保持通用 Fedora
-#   rpm-ostree 及其 Discover 后端  bootc 部署没有 rpm-ostree 守护进程
+#   rpm-ostree 的桌面商店后端（plasma-discover-rpm-ostree / gnome-software-rpm-ostree）
+#                  商店走 Flatpak 后端。rpm-ostree 包本身保留，它是官方"OS 由
+#                  rpm-ostree 管、应用走 Flatpak、开发环境走 Toolbx"三件套的一环，
+#                  本机可用 kargs / override replace / cleanup 应急
 #   ibus*          输入法换成 fcitx5 + 白霜拼音 + 万象 LTS（stages/rime.Containerfile）
 
 [kde]
@@ -34,7 +37,6 @@ add = [
 
 drop = [
   "fedora-release-kinoite",
-  "rpm-ostree",
   "plasma-discover-rpm-ostree",
   "ibus",
   "ibus*",
@@ -55,7 +57,6 @@ add = [
 
 drop = [
   "fedora-release-silverblue",
-  "rpm-ostree",
   "gnome-software-rpm-ostree",
   "ibus",
   "ibus*",
@@ -76,7 +77,6 @@ add = [
 
 drop = [
   "fedora-release-sway-atomic",
-  "rpm-ostree",
   "ibus",
   "ibus*",
   "kernel*",
@@ -96,7 +96,6 @@ add = [
 
 drop = [
   "fedora-release-budgie-atomic",
-  "rpm-ostree",
   "plasma-discover-rpm-ostree",
   "ibus",
   "ibus*",
@@ -117,7 +116,6 @@ add = [
 
 drop = [
   "fedora-release-cosmic-atomic",
-  "rpm-ostree",
   "ibus",
   "ibus*",
   "kernel*",
