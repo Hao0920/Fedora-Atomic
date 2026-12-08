@@ -88,13 +88,20 @@ RUN set -eux; \
 
 RUN set -eux; \
     # 2 - sway does not read XDG autostart, so fcitx5-autostart's desktop file
-    # never runs there. dex replays the entries. sway-config-fedora ships its
-    # snippets in /usr/share/sway/config.d and the main /etc/sway/config loads
-    # them automatically; /etc/sway/config.d is the same-named override layer.
-    # Write into /usr/share (packaged layout, travels with the image) and fall
-    # back to /etc only if that directory is absent. Never mkdir blind.
+    # never runs there. dex-autostart replays the entries. sway-config-fedora
+    # ships its snippets in /usr/share/sway/config.d and the main /etc/sway/config
+    # loads them automatically; /etc/sway/config.d is the same-named override
+    # layer. Write into /usr/share (packaged layout, travels with the image) and
+    # fall back to /etc only if that directory is absent. Never mkdir blind.
     if [ "$DESKTOP_VARIANT" = "sway-atomic" ]; then \
-        rpm -q dex; \
+        rpm -q dex-autostart; \
+        if command -v dex-autostart >/dev/null 2>&1; then \
+            dex_bin=dex-autostart; \
+        else \
+            dex_bin="$(rpm -ql dex-autostart | sed -n 's|^/usr/bin/||p' | head -1)"; \
+        fi; \
+        test -n "$dex_bin"; \
+        echo "sway: autostart replay binary is $dex_bin"; \
         snip=; \
         if [ -d /usr/share/sway/config.d ]; then \
             snip=/usr/share/sway/config.d/70-input-method.conf; \
@@ -102,7 +109,7 @@ RUN set -eux; \
             snip=/etc/sway/config.d/70-input-method.conf; \
         fi; \
         if [ -n "$snip" ]; then \
-            printf '%s\n' 'exec dex --autostart --environment sway' > "$snip"; \
+            printf 'exec %s --autostart --environment sway\n' "$dex_bin" > "$snip"; \
             echo "sway: dex wired through $snip"; \
         else \
             echo "sway: no config.d directory, autostart left to the user" >&2; \
