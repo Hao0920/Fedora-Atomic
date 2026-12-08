@@ -1,19 +1,14 @@
 # compose
 
 First stage of the build: one bootc image per desktop, container-native.
-
-quay.io/fedora/fedora-bootc:<release>        ← FROM, official base
-│
-├─ compose/manifest.py               ← expands the official manifest
-│     ├─ atomic-desktops/config @ f<release>   (cloned, not vendored)
-│     ├─ <variant>.yaml + include chain
-│     └─ compose/patch/<variant>.local.yaml    (this repo's delta)
-│
-├─ compose/desktop.Containerfile     ← pre → packages → post → delta → target
-│
-└─ ghcr.io/<owner>/fedora-atomic-compose-<variant>:<tag>
-│
-└─ stages/custom, driver, rime, overlay   ← the second stage
+- `quay.io/fedora/fedora-bootc:(release)` — FROM, the official base image
+  - `compose/manifest.py` — expands the official manifest
+    - `atomic-desktops/config @ f(release)` — cloned at build time, never vendored
+    - `(variant).yaml` and its whole include chain
+    - `compose/patch/(variant).local.yaml` — this repo's delta
+  - `compose/desktop.Containerfile` — pre → packages → post → delta → target
+    - `ghcr.io/(owner)/fedora-atomic-compose-(variant):(tag)`
+      - `stages/custom`, `driver`, `rime`, `overlay` — the second stage
 
 
 ## Why this and not `rpm-ostree compose image`
