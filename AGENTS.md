@@ -28,3 +28,13 @@ If two official sources conflict, the more specific and the more recent one prev
 7. For every claim about official behaviour, give three labelled lines: `Evidence:` naming the source, `Quote:` holding the exact text, and `Therefore:` stating the conclusion drawn. If the exact text cannot be retrieved, write `unverified` on the `Quote:` line and do not paraphrase.
 8. These rules apply to this repository only.
 9. For every judgement about build behaviour, locate the governing clause in the Sources list first, then state the exact file and line of this repository that the clause applies to.
+10. Verify before answering. Re-check every factual claim in the reply during
+    the turn it is made - that a file exists, that a package is installed, that a
+    snippet runs, that a build passed - by reading the file at HEAD, running the
+    expander, or grepping the run log. Never answer from memory, from an earlier
+    message, or from a checklist written in a previous turn. Keep apart what a
+    manifest asks for (`packages.txt`, plus everything a desktop pulls in as
+    dependencies) and what an image received (the install log); a package can be
+    present without appearing in the former. When a re-check contradicts
+    something stated earlier, state the corrected fact once, in place, without an
+    apologetic preamble and without narrating the correction.
