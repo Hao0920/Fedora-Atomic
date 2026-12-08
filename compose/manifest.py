@@ -158,6 +158,7 @@ class Node:
         self.root = root
         self.packages = []
         self.exclude = []
+        self.repos = []
         self.groups = []
         self.default_target = None
         self.files = []         # every manifest file visited, for the log
@@ -216,6 +217,7 @@ def expand(path, variables, stack, node):
         node.packages += as_list(block.get("packages"))
         node.packages += as_list(block.get(f"packages-{arch}"))
         node.exclude += as_list(block.get("exclude-packages"))
+        node.repos += as_list(block.get("repos"))
         for group in as_list(block.get("etc-group-members")):
             if group and group not in node.groups:
                 node.groups.append(group)
@@ -296,6 +298,7 @@ def main():
 
     packages = unique(node.packages)
     exclude = unique(node.exclude)
+    repos = unique(node.repos)
     delta = unique(delta_packages)
 
     overlap = sorted(set(delta) & set(exclude))
@@ -308,12 +311,13 @@ def main():
         )
 
     # The reference calls a name that is both a manifest package and an excluded
-    # one a fatal error. The official kinoite list installs the same eight ibus
-    # packages this repo excludes, so failing here would make the build
-    # impossible; instead the name is dropped from the install list, which yields
-    # exactly the package set the reference describes, and meta.json records it
-    # under dropped_by_exclude. dnf5 also refuses an explicit install argument
-    # that its own --exclude covers, so the list has to be cleaned anyway.
+    # one a fatal error. The official lists install the eight ibus engines this
+    # repo excludes and do not name `ibus` itself, so the overlap is those eight;
+    # failing here would make the build impossible. Instead the overlapping names
+    # are dropped from the install list, which yields exactly the package set the
+    # reference describes, and meta.json records them under dropped_by_exclude.
+    # dnf5 also refuses an explicit install argument that its own --exclude
+    # covers, so the list has to be cleaned anyway.
     grabbed = sorted(set(packages) & set(exclude))
     packages = [name for name in packages if name not in set(exclude)]
 
@@ -332,6 +336,7 @@ def main():
     write("packages.txt", packages)
     write("delta-packages.txt", delta)
     write("exclude.txt", exclude)
+    write("repos.txt", repos)
     write("groups.txt", node.groups)
 
     default_target = node.default_target or "graphical.target"
@@ -355,6 +360,7 @@ def main():
                 "groups": node.groups,
                 "packages": len(packages),
                 "excluded": len(exclude),
+                "repos": repos,
                 "delta": len(delta),
                 "postprocess": counted,
                 "manifest_files": node.files,
@@ -368,6 +374,7 @@ def main():
     print(
         f"{args.variant}: {len(packages)} packages, {len(exclude)} excluded "
         f"({len(grabbed)} of them named in packages), {len(delta)} delta, "
+        f"repos={','.join(repos) or '(all enabled)'}, "
         f"postprocess pre={counted['pre']} post={counted['post']}, "
         f"target={default_target}, files={len(node.files)}",
         file=sys.stderr,
