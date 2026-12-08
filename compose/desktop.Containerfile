@@ -121,6 +121,33 @@ RUN set -eux; \
 # end state. Only bare `ln -s` is touched - `-f` forms already overwrite, and
 # arguments containing `$` are left alone because they cannot be resolved
 # statically.
+# 3a - chmod shim. Some official postprocess snippets still chmod paths that
+# existed in an earlier desktop release; when the target is gone the snippet
+# dies and takes the whole build with it (kinoite: chmod 0644
+# /etc/xdg/PlasmaDiscoverUpdates, which stopped being a file when KDE 6.8 moved
+# that setting into KConfigXT). A target this release does not ship is not an
+# error worth failing on: the file it would have chmod'ed simply is not here.
+#
+# The shim sits in front of PATH for the post pass only, so the official snippet
+# text stays byte-identical (nothing pre-created, nothing rewritten) and every
+# chmod whose target does exist still reaches /usr/bin/chmod unchanged. When
+# upstream drops or renames the statement, the shim is simply never consulted -
+# this file needs no further edit.
+RUN set -eux; \
+    install -d -m 0755 /tmp/pp/shim; \
+    printf '%s\n' \
+        '#!/bin/sh' \
+        'last=' \
+        'for a in "$@"; do last="$a"; done' \
+        'if [ -n "$last" ] && [ ! -e "$last" ]; then' \
+        '    echo "chmod: target not present, skipped: $last" >&2' \
+        '    exit 0' \
+        'fi' \
+        'exec /usr/bin/chmod "$@"' \
+        > /tmp/pp/shim/chmod; \
+    chmod 0755 /tmp/pp/shim/chmod; \
+    cat /tmp/pp/shim/chmod
+
 RUN set -eux; \
     awk '$1=="ln" && $2 ~ /^-s/ && $2 !~ /f/ && $0 !~ /\$/ {print $NF}' \
         /tmp/pp/post/*.sh > /tmp/pp/links.txt; \
@@ -133,7 +160,7 @@ RUN set -eux; \
     done < /tmp/pp/links.txt; \
     for s in /tmp/pp/post/*.sh; do \
         echo "=== post $s ==="; \
-        bash "$s" || { echo "FAILED post $s" >&2; [ "$PP_TOLERATE" = 1 ] || exit 1; }; \
+        PATH="/tmp/pp/shim:$PATH" bash "$s" || { echo "FAILED post $s" >&2; [ "$PP_TOLERATE" = 1 ] || exit 1; }; \
     done
 
 # 4 - this repo's delta: fcitx5 and its rime bridge on four desktops,
