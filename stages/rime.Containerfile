@@ -1,4 +1,4 @@
-# stage 6/7: Rime data + language model.
+# stage 4/5: Rime data + language model.
 #
 # The input method itself (fcitx5, fcitx5-rime, librime-octagram) is installed
 # by the desktop stage along with the rest of the desktop. This stage only lays
