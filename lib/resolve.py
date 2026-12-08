@@ -3,18 +3,27 @@
 """Resolve system.toml into validated build variables."""
 
 import argparse
+import fnmatch
 import os
 import re
 import shlex
 import subprocess
 import sys
 import tomllib
+import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 
 DEFAULT_BASE = "quay.io/fedora/fedora-bootc:rawhide"
 DEFAULT_CHANNEL = "rawhide"
+
+# The five Atomic Desktops manifests, read live from Fedora's own recipe repo.
+# A desktop that sets `variant` gets its package list from here on every build,
+# so this repo never carries a stale copy of upstream's package table.
+OFFICIAL_RAW = "https://gitlab.com/fedora/ostree/ci-test/-/raw/main"
+
+MANIFEST_CACHE = {}
 
 
 def fail(msg):
@@ -28,6 +37,108 @@ def load(rel):
             return tomllib.load(f)
     except (OSError, tomllib.TOMLDecodeError) as exc:
         fail(f"cannot load {rel}: {exc}")
+
+
+def fetch_manifest(name):
+    """Fetch one manifest from the official Atomic Desktops recipe repo."""
+    if name in MANIFEST_CACHE:
+        return MANIFEST_CACHE[name]
+
+    url = f"{OFFICIAL_RAW}/{name}"
+
+    try:
+        with urllib.request.urlopen(url, timeout=90) as response:
+            text = response.read().decode()
+    except Exception as exc:  # noqa: BLE001 - any failure means no build
+        fail(f"cannot fetch official manifest {name}: {exc}")
+
+    MANIFEST_CACHE[name] = text
+    return text
+
+
+def manifest_entries(name, key):
+    """Entries of a top-level `key:` list, comments skipped."""
+    entries = []
+    inside = False
+
+    for raw in fetch_manifest(name).splitlines():
+        if not raw.strip():
+            continue
+
+        stripped = raw.strip()
+
+        if not raw[0].isspace() and re.match(rf"{re.escape(key)}\s*:", raw):
+            inside = True
+            continue
+
+        if not inside:
+            continue
+
+        if stripped.startswith("#"):
+            continue
+
+        match = re.match(r"^\s*-\s+(\S+)\s*$", raw)
+
+        if match:
+            entries.append(match.group(1))
+        elif not raw[0].isspace():
+            inside = False
+
+    return entries
+
+
+def conditional_packages(name, variant):
+    """Packages a manifest adds only for one variant."""
+    entries = []
+
+    for match in re.finditer(
+        r'if:\s*variant\s*==\s*"([^"]+)"\s*\n'
+        r"\s*include:\s*\n"
+        r"\s*packages:\s*\n"
+        r"((?:\s+-\s+\S+\s*\n|\s*#[^\n]*\n)+)",
+        fetch_manifest(name),
+    ):
+        if match.group(1) != variant:
+            continue
+
+        for line in match.group(2).splitlines():
+            line = line.strip()
+
+            if line.startswith("- "):
+                entries.append(line[2:].strip())
+
+    return entries
+
+
+def official_packages(variant, extra_manifests):
+    """The package set Fedora ships for one variant, plus its excludes.
+
+    Built the same way Fedora builds it: the comps-synced tables
+    packages/<variant>.yaml and packages/common.yaml, the shared and per
+    variant manifests on top, the Fedora branding manifest, dnf5 for bootc,
+    then every `exclude-packages` entry removed.
+    """
+    manifests = [
+        "common.yaml",
+        "fedora.yaml",
+        "dnf5.yaml",
+        "packages/common.yaml",
+        f"packages/{variant}.yaml",
+    ] + list(extra_manifests)
+
+    packages = set()
+
+    for manifest in manifests:
+        packages.update(manifest_entries(manifest, "packages"))
+
+    packages.update(conditional_packages("fedora.yaml", variant))
+
+    excluded = set()
+
+    for manifest in ["common.yaml"] + list(extra_manifests):
+        excluded.update(manifest_entries(manifest, "exclude-packages"))
+
+    return packages - excluded, excluded
 
 
 def git_owner():
@@ -264,6 +375,35 @@ def check(system, architectures, drivers, desktops, components, kernels):
             groups = desktop.get("groups", [])
             packages = desktop.get("packages", [])
             remove = desktop.get("remove", [])
+            variant = desktop.get("variant")
+            extra_manifests = desktop.get("extra_manifests", [])
+            add = desktop.get("add", [])
+            drop = desktop.get("drop", [])
+
+            if variant is not None and not (
+                isinstance(variant, str) and variant
+            ):
+                problems.append(
+                    f"{name}: desktop variant must be a non-empty string"
+                )
+
+            if not valid_string_list(extra_manifests):
+                problems.append(
+                    f"{name}: desktop extra_manifests must be a list "
+                    "of non-empty strings"
+                )
+
+            if not valid_string_list(add):
+                problems.append(
+                    f"{name}: desktop add must be a list "
+                    "of non-empty strings"
+                )
+
+            if not valid_string_list(drop):
+                problems.append(
+                    f"{name}: desktop drop must be a list "
+                    "of non-empty strings"
+                )
 
             if not valid_string_list(groups):
                 problems.append(
@@ -317,10 +457,11 @@ def check(system, architectures, drivers, desktops, components, kernels):
                 and valid_string_list(packages)
                 and not groups
                 and not packages
+                and not isinstance(variant, str)
             ):
                 problems.append(
                     f"{name}: desktop {desktop_name!r} "
-                    "needs groups or packages"
+                    "needs variant, groups or packages"
                 )
 
         if (
@@ -462,6 +603,41 @@ def main():
                 seen_packages.add(package)
                 component_packages.append(package)
 
+    # Package list for this desktop: read from upstream's manifests on every
+    # build, then this repo's own `drop` / `add` applied on top. Nothing is
+    # cached in the repo, so upstream releases land without a commit here.
+    variant = desktop.get("variant")
+    desktop_exclude = []
+
+    if isinstance(variant, str):
+        official, official_exclude = official_packages(
+            variant, desktop.get("extra_manifests", [])
+        )
+
+        selected = set(official)
+
+        for pattern in desktop.get("drop", []):
+            for candidate in list(selected):
+                if fnmatch.fnmatchcase(candidate, pattern):
+                    selected.discard(candidate)
+
+        for package in desktop.get("add", []):
+            selected.add(package)
+
+        desktop_packages = sorted(selected)
+        desktop_exclude = sorted(
+            official_exclude | set(desktop.get("drop", []))
+        )
+
+        print(
+            f"official: {len(official)} packages for {variant}, "
+            f"{len(desktop_packages)} after add/drop",
+            file=sys.stderr,
+        )
+    else:
+        desktop_packages = list(desktop.get("packages", []))
+        desktop_exclude = []
+
     values = {
         "MACHINE": machine_name,
         "OWNER": owner,
@@ -475,9 +651,8 @@ def main():
         "DESKTOP_GROUPS": " ".join(
             "@" + group for group in desktop.get("groups", [])
         ),
-        "DESKTOP_PACKAGES": " ".join(
-            desktop.get("packages", [])
-        ),
+        "DESKTOP_PACKAGES": " ".join(desktop_packages),
+        "DESKTOP_EXCLUDE": " ".join(desktop_exclude),
         "COMPONENT_PACKAGES": " ".join(component_packages),
         "DESKTOP_REMOVE": " ".join(
             desktop.get("remove", [])
