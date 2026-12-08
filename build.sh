@@ -264,6 +264,12 @@ if [ "$KERNEL_KIND" = "ogc" ]; then
     -f stages/kernel.Containerfile .
 
   CUR="$NEXT"
+
+  # The kernel image tag rolls with OGC, so the tag alone does not say which
+  # kernel this build got. Ask the image itself and put it in the log.
+  KVER="$(podman run --rm --entrypoint /usr/bin/rpm "$NEXT" \
+    -q kernel --qf '%{VERSION}-%{RELEASE}.%{ARCH}' 2>/dev/null || true)"
+  echo "kernel in image   ${KVER:-unavailable}"
 fi
 
 stop_here kernel
