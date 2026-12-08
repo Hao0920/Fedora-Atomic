@@ -7,12 +7,13 @@
 # official is copied into this repo, and nothing here can drift from the
 # release.
 #
-# Same ten ibus names as Kinoite, for the same reason: the common manifest
+# Same nine ibus names as Kinoite, for the same reason: the common manifest
 # installs eight engines on every desktop, and no package in the Sway set
-# requires ibus or ibus-libs (only cinnamon and gnome-shell do in Fedora 45).
+# requires the framework. `ibus-libs` stays installed - it is only a library,
+# and excluding it would make any future libibus consumer a fatal dependency
+# error.
 exclude-packages:
 - ibus
-- ibus-libs
 - ibus-anthy
 - ibus-chewing
 - ibus-gtk3
