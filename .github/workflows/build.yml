@@ -1,47 +1,51 @@
 name: build
 
+# Two jobs, because the fleet is no longer "pull an official image and edit it".
+#
+#   compose  one job per desktop: clone the official atomic-desktops/config
+#            manifest for the release the OGC kernel exists in, expand it with
+#            this repo's compose/patch/<variant>.local.yaml, then `podman build`
+#            a bootc image FROM quay.io/fedora/fedora-bootc. The image is built
+#            container-native, which is the flow the F46 change
+#            "Build Atomic Desktops bootable container images with Konflux"
+#            moves to, instead of `rpm-ostree compose image` in a Koji root task.
+#   build    fifteen jobs: pull one composed desktop and run this repo's stages
+#            (repos, custom, driver, rime, overlay) on top of it.
+#
+# Fifteen machines on five desktops means the compose result is pulled by three
+# jobs instead of being repeated in each of them: ibus is excluded once, in the
+# transaction that installs the desktop, and no job afterwards has to undo it.
+
 on:
   workflow_dispatch:
     inputs:
       desktop:
         description: "Desktop, \"all\" builds every desktop"
         type: choice
-        options:
-          - all
-          - kde
-          - gnome
-          - sway
-          - budgie
-          - cosmic
+        options: [all, kde, gnome, sway, budgie, cosmic]
         default: all
       variant:
         description: "GPU variant, \"all\" builds the three image families"
         type: choice
-        options:
-          - all
-          - generic
-          - nvidia
-          - nvidia-legacy
+        options: [all, generic, nvidia, nvidia-legacy]
         default: all
       stop_after:
-        description: "Stop after this stage (all = finish the image)"
+        description: "Stop the per-machine build after this stage"
         type: choice
-        options:
-          - all
-          - repos
-          - custom
-          - driver
-          - rime
-          - overlay
+        options: [all, repos, custom, driver, rime, overlay]
         default: all
       push:
-        description: "Push the image to ghcr.io"
+        description: "Push the final images to ghcr.io (the composed desktops are always pushed)"
         type: boolean
         default: false
       chunkah:
-        description: "Rechunk the image before pushing (test layer splitting without push: tick only this)"
+        description: "Rechunk the final image before pushing"
         type: boolean
         default: false
+      config_repo:
+        description: "Manifest repository; override to test a fork"
+        type: string
+        default: ""
 
   schedule:
     - cron: "17 19 * * *"
@@ -59,75 +63,177 @@ jobs:
     name: prepare
     runs-on: ubuntu-24.04
     outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+      release: ${{ steps.release.outputs.RELEASE }}
+      branch: ${{ steps.release.outputs.BRANCH }}
+      variants: ${{ steps.list.outputs.variants }}
       machines: ${{ steps.list.outputs.machines }}
       stop: ${{ steps.list.outputs.stop }}
       push: ${{ steps.list.outputs.push }}
       chunkah: ${{ steps.list.outputs.chunkah }}
+      config_repo: ${{ steps.list.outputs.config_repo }}
+      base_image: ${{ steps.release.outputs.BASE_IMAGE }}
 
     steps:
-      - name: Resolve the machine matrix
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Image tag
+        id: tag
+        run: |
+          set -euo pipefail
+          echo "tag=$(TZ=Asia/Shanghai date +%Y%m%d)-$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+
+      # The release is the highest one OGC publishes both kernels for, not the
+      # :latest tag of any desktop image. A machine must never pair a newer
+      # userspace with an older kernel, so the kernel decides the release.
+      - name: Choose the release
+        id: release
+        env:
+          CONFIG_REPO: ${{ inputs.config_repo || 'https://forge.fedoraproject.org/atomic-desktops/config' }}
+        run: |
+          set -euo pipefail
+          bash compose/release.sh >> "$GITHUB_OUTPUT"
+          tail -5 "$GITHUB_OUTPUT"
+
+      - name: Resolve the matrices
         id: list
         shell: bash
         env:
           DESKTOP: ${{ github.event_name == 'workflow_dispatch' && inputs.desktop || 'all' }}
           VARIANT: ${{ github.event_name == 'workflow_dispatch' && inputs.variant || 'all' }}
-          # 手动触发时完全听输入；定时任务没有 inputs，固定切层+推送。
           STOP: ${{ github.event_name == 'workflow_dispatch' && inputs.stop_after || 'all' }}
           PUSH: ${{ github.event_name != 'workflow_dispatch' || inputs.push }}
           CHUNKAH: ${{ github.event_name != 'workflow_dispatch' || inputs.chunkah }}
+          CONFIG_REPO_IN: ${{ inputs.config_repo }}
         run: |
           set -euo pipefail
 
-          desktops_all=(kde gnome sway budgie cosmic)
-          variants_all=(generic nvidia nvidia-legacy)
+          case "$DESKTOP" in
+            all)  desktops=(kde gnome sway budgie cosmic) ;;
+            kde)  desktops=(kde) ;;
+            gnome) desktops=(gnome) ;;
+            sway) desktops=(sway) ;;
+            budgie) desktops=(budgie) ;;
+            cosmic) desktops=(cosmic) ;;
+            *) echo "unknown desktop: $DESKTOP" >&2; exit 1 ;;
+          esac
 
-          if [ "$DESKTOP" = "all" ]; then
-            desktops=("${desktops_all[@]}")
-          else
-            desktops=("$DESKTOP")
-          fi
+          case "$VARIANT" in
+            all) variants=(generic nvidia nvidia-legacy) ;;
+            generic|nvidia|nvidia-legacy) variants=("$VARIANT") ;;
+            *) echo "unknown variant: $VARIANT" >&2; exit 1 ;;
+          esac
 
-          if [ "$VARIANT" = "all" ]; then
-            variants=("${variants_all[@]}")
-          else
-            variants=("$VARIANT")
-          fi
+          declare -A manifest=(
+            [kde]=kinoite [gnome]=silverblue [sway]=sway-atomic
+            [budgie]=budgie-atomic [cosmic]=cosmic-atomic
+          )
 
-          list=()
+          # One compose job per desktop, not per machine: the three GPU shelves
+          # of a desktop share the same composed base.
+          vlist=()
+          for d in "${desktops[@]}"; do vlist+=("\"${manifest[$d]}\""); done
+          echo "variants=[$(IFS=,; echo "${vlist[*]}")]" >> "$GITHUB_OUTPUT"
 
+          mlist=()
           for d in "${desktops[@]}"; do
             for v in "${variants[@]}"; do
-              if [ "$v" = "generic" ]; then
-                list+=("\"$d\"")
-              else
-                list+=("\"$d-$v\"")
-              fi
+              if [ "$v" = generic ]; then mlist+=("\"$d\""); else mlist+=("\"$d-$v\""); fi
             done
           done
+          echo "machines=[$(IFS=,; echo "${mlist[*]}")]" >> "$GITHUB_OUTPUT"
 
-          machines="[$(IFS=,; echo "${list[*]}")]"
-
-          echo "machines=$machines" >> "$GITHUB_OUTPUT"
           case "$PUSH" in true|false) ;; *) echo "push must be true or false" >&2; exit 1 ;; esac
           case "$CHUNKAH" in true|false) ;; *) echo "chunkah must be true or false" >&2; exit 1 ;; esac
-
-          if   [ "$PUSH" = false ] && [ "$CHUNKAH" = false ]; then intent="test (build only)";           elif [ "$PUSH" = true  ] && [ "$CHUNKAH" = false ]; then intent="full push, untiered layers";           elif [ "$PUSH" = false ] && [ "$CHUNKAH" = true  ]; then intent="chunk only: verify layer splitting, nothing pushed";           else intent="incremental push: rechunked layers"; fi
-          echo "intent: $intent"
-
-          if [ "$STOP" != "all" ] && { [ "$PUSH" = true ] || [ "$CHUNKAH" = true ]; }; then
-            echo "note: stop_after=$STOP exits before tagging, so push=$PUSH chunkah=$CHUNKAH have no effect here"
-          fi
-
           echo "stop=$STOP" >> "$GITHUB_OUTPUT"
           echo "push=$PUSH" >> "$GITHUB_OUTPUT"
           echo "chunkah=$CHUNKAH" >> "$GITHUB_OUTPUT"
-          echo "building: $machines"
+
+          if [ -n "$CONFIG_REPO_IN" ]; then repo="$CONFIG_REPO_IN"; else repo="https://forge.fedoraproject.org/atomic-desktops/config"; fi
+          echo "config_repo=$repo" >> "$GITHUB_OUTPUT"
+
+          echo "desktops: ${desktops[*]}"
+
+  compose:
+    name: compose (${{ matrix.variant }})
+    needs: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    env:
+      REGISTRY_AUTH_FILE: /tmp/ghcr-auth.json
+
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: ${{ fromJSON(needs.prepare.outputs.variants) }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Free disk space
+        run: |
+          avail() { df -BG --output=avail / | tail -1 | tr -dc '0-9'; }
+          echo "free before: $(avail) GB"
+          if [ "$(avail)" -lt 40 ]; then
+            sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+              /opt/hostedtoolcache/CodeQL /usr/local/share/boost || true
+          fi
+          if [ "$(avail)" -lt 30 ]; then
+            sudo apt-get -qq purge -y '^llvm-.*' '^temurin-.*' '^mongodb-.*' '^mysql-.*' || true
+            sudo apt-get -qq autoremove -y || true
+          fi
+          echo "free after: $(avail) GB"
+
+      # python3-yaml is for compose/manifest.py, which expands the official
+      # manifest on the runner rather than inside the image: the build then
+      # needs no python at all, only dnf5 and bash.
+      - name: Install podman and the manifest reader
+        run: |
+          sudo apt-get -qq update
+          sudo apt-get -qq install -y podman uidmap slirp4netns fuse-overlayfs python3-yaml
+          podman --version
+          python3 -c 'import yaml; print("pyyaml", yaml.__version__)'
+
+      # A rootless podman writes its credentials to $XDG_RUNTIME_DIR; pinning
+      # one path makes the same login usable here and by every later pull.
+      - name: Log in to ghcr.io
+        run: |
+          echo "${{ github.token }}" |
+            podman login ghcr.io -u "${{ github.actor }}" \
+              --authfile "$REGISTRY_AUTH_FILE" --password-stdin
+
+      - name: Compose the desktop
+        env:
+          VARIANT: ${{ matrix.variant }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          RELEASE: ${{ needs.prepare.outputs.release }}
+          BRANCH: ${{ needs.prepare.outputs.branch }}
+          CONFIG_REPO: ${{ needs.prepare.outputs.config_repo }}
+          BASE_IMAGE: ${{ needs.prepare.outputs.base_image }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+
+          # A registry path component is [a-z0-9] only (distribution/reference),
+          # while the GitHub owner keeps the case chosen at signup.
+          owner="$(printf '%s' "$OWNER" | tr '[:upper:]' '[:lower:]')"
+          DEST="ghcr.io/$owner/fedora-atomic-compose-$VARIANT:$TAG"
+          export DEST
+
+          # Rootless and unprivileged: the base is pulled from quay and the
+          # result is pushed to ghcr, so nothing needs a root-mapped overlay or
+          # an ostree repository on the runner.
+          bash compose/compose.sh "$VARIANT" 2>&1 | tee "compose-$VARIANT.log"
 
   build:
     name: build (${{ matrix.machine }})
-    needs: prepare
+    needs: [prepare, compose]
     runs-on: ubuntu-24.04
     timeout-minutes: 180
+    env:
+      REGISTRY_AUTH_FILE: /tmp/ghcr-auth.json
 
     strategy:
       fail-fast: false
@@ -140,51 +246,34 @@ jobs:
 
       - name: Free disk space
         run: |
-          avail() {
-            df -BG --output=avail / | tail -1 | tr -dc '0-9'
-          }
-
+          avail() { df -BG --output=avail / | tail -1 | tr -dc '0-9'; }
           echo "free before: $(avail) GB"
-
           if [ "$(avail)" -lt 30 ]; then
-            echo "under 30 GB, dropping preinstalled SDKs"
-            sudo rm -rf \
-              /usr/share/dotnet \
-              /usr/local/lib/android \
-              /opt/ghc \
-              /opt/hostedtoolcache/CodeQL \
-              /usr/local/share/boost || true
+            sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+              /opt/hostedtoolcache/CodeQL /usr/local/share/boost || true
           fi
-
           if [ "$(avail)" -lt 20 ]; then
-            echo "still under 20 GB, purging toolchains"
-            sudo apt-get -qq purge -y \
-              '^llvm-.*' \
-              '^temurin-.*' \
-              '^mongodb-.*' \
-              '^mysql-.*' || true
+            sudo apt-get -qq purge -y '^llvm-.*' '^temurin-.*' '^mongodb-.*' '^mysql-.*' || true
             sudo apt-get -qq autoremove -y || true
           fi
-
           echo "free after: $(avail) GB"
 
+      # No python3-yaml here: this job never touches the manifest, it only
+      # pulls the composed desktop and builds the per-machine stages with
+      # lib/machines.py, which uses the standard library.
       - name: Install podman
         run: |
           sudo apt-get -qq update
-          sudo apt-get -qq install -y \
-            podman \
-            uidmap \
-            slirp4netns \
-            fuse-overlayfs
+          sudo apt-get -qq install -y podman uidmap slirp4netns fuse-overlayfs
           podman --version
 
+      # A rootless podman writes its credentials to $XDG_RUNTIME_DIR; pinning
+      # one path makes the same login usable here and by every later pull.
       - name: Log in to ghcr.io
-        if: needs.prepare.outputs.push == 'true'
         run: |
           echo "${{ github.token }}" |
-            podman login ghcr.io \
-              -u "${{ github.actor }}" \
-              --password-stdin
+            podman login ghcr.io -u "${{ github.actor }}" \
+              --authfile "$REGISTRY_AUTH_FILE" --password-stdin
 
       - name: Validate configuration
         env:
@@ -192,38 +281,27 @@ jobs:
           MACHINE: ${{ matrix.machine }}
         run: |
           python3 lib/machines.py --check
-          bash build.sh --owner "$OWNER" --machine "$MACHINE" --dry-run
+          python3 lib/machines.py --machine "$MACHINE" --owner "$OWNER" --format text
 
       - name: Assemble
         env:
           OWNER: ${{ github.repository_owner }}
           MACHINE: ${{ matrix.machine }}
+          TAG: ${{ needs.prepare.outputs.tag }}
           STOP: ${{ needs.prepare.outputs.stop }}
           PUSH: ${{ needs.prepare.outputs.push }}
           CHUNKAH: ${{ needs.prepare.outputs.chunkah }}
         run: |
           set -euo pipefail
 
-          args=(--owner "$OWNER")
-          args+=(--machine "$MACHINE")
-
-          if [ "$STOP" != "all" ]; then
-            args+=(--stop-after "$STOP")
-          fi
-
-          if [ "$PUSH" = true ]; then
-            args+=(--push)
-          fi
-
-          if [ "$CHUNKAH" = true ]; then
-            args+=(--chunkah)
-          fi
+          args=(--owner "$OWNER" --machine "$MACHINE" --tag "$TAG" --compose-tag "$TAG")
+          if [ "$STOP" != "all" ]; then args+=(--stop-after "$STOP"); fi
+          if [ "$PUSH" = true ]; then args+=(--push); fi
+          if [ "$CHUNKAH" = true ]; then args+=(--chunkah); fi
 
           bash build.sh "${args[@]}" 2>&1 | tee "build-$MACHINE.log"
 
       - name: Show built images
         if: always()
         run: |
-          podman images \
-            --format '{{.Repository}}:{{.Tag}} {{.Size}}' |
-            head -20
+          podman images --format '{{.Repository}}:{{.Tag}} {{.Size}}' | head -20
