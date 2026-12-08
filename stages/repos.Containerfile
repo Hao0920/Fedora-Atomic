@@ -60,4 +60,7 @@ RUN set -eux; \
       'gpgcheck=1' \
       'gpgkey=file:///usr/share/pki/rpm-gpg/RPM-GPG-KEY-rpmfusion-nonfree-fedora-latest' \
       > /etc/yum.repos.d/rpmfusion-fedora.repo; \
-    dnf5 -y makecache
+    dnf5 -y makecache; \
+    # bootc-building-images(7): the install-then-clean pattern applies here too;
+    # an image should not carry the cache and logs of its own build.
+    dnf5 -y clean all
