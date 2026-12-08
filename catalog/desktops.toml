@@ -1,195 +1,127 @@
-# Fedora Rawhide desktop catalog: one entry per desktop.
+# Fedora 五个 Atomic 桌面的复刻表：包集合在构建时从上游清单算出来，
+# 这里只放"我要加的"和"我要删的"。
 #
-# Two sources define each entry, and they are kept apart on purpose:
+# 刻意不存包表。上游 ci-test（https://gitlab.com/fedora/ostree/ci-test）改了
+# manifest，下一次构建自动跟上；本仓库不需要跟着提交，也不会拿一份昨天的
+# 快照冒充今天的官方。
 #
-#   1. groups  - the desktop's own comps environment, copied verbatim, so the
-#                image gets exactly what `dnf install @<environment>` gives.
-#   2. packages- the packages Fedora names on top of comps for its five Atomic
-#                Desktops. Upstream is the manifest set mirrored at
-#                https://gitlab.com/fedora/ostree/ci-test (atomic-desktops/config),
-#                read on 2026-12-08:
-#                  variant package list : packages/<variant>.yaml  (comps-sync)
-#                  per-variant extras   : kinoite-shared.yaml,
-#                                         silverblue-common.yaml,
-#                                         sway-atomic-common.yaml,
-#                                         budgie-atomic-common.yaml,
-#                                         cosmic-atomic-common.yaml
-#                  Fedora branding      : fedora.yaml
-#                A name lands under packages= only when upstream lists it in
-#                those manifests and the comps environment does not already
-#                pull it in. Verified against the rawhide primary metadata.
+# 每个桌面：
+#   variant          上游变体名，用它去读 packages/<variant>.yaml
+#   extra_manifests  该变体额外的上游 manifest（Kinoite/Silverblue/... 共用件）
+#   add              我要加、官方没有的包
+#   drop             我要删的包，支持通配（ibus* 会同时删 ibus 与 8 个引擎）
+#   components       共享货架（现在为空：官方清单已经包含需要的全部）
+#   remove           装完之后再确保不存在的包（rpm -q 守卫，缺包不报错）
 #
-# Rules:
-#   * groups = the environment's grouplist, exactly. Environment "options" are
-#     by definition not installed, so they stay out (listed at the bottom).
+# drop 的规则同样以安装期 --exclude 传给 dnf，所以即使某个包的弱依赖想把它
+# 拉回来也进不来——这样"删掉"是真的删掉，不是装完再扫一遍。
 #
-#     One deliberate exception, [kde]: kde-desktop-environment leaves firefox,
-#     kde-apps and libreoffice among its options, so a verbatim copy produces a
-#     Plasma session with no browser and none of the KDE applications. Those
-#     three are added to [kde] as ordinary group ids.
-#   * packages = upstream's explicit additions, plus the input-method packages
-#     and the two KDE applications that sit outside @kde-apps. Nothing
-#     hand-picked beyond that.
-#
-#     Input method, same on all five desktops: fcitx5 + fcitx5-rime. Fedora's
-#     own input-methods group carries ibus and no fcitx5, so every name below is
-#     written out. The Rime data baked into the image is 白霜拼音 (rime-frost)
-#     plus the 万象 LTS language model; it is staged by stages/rime.Containerfile.
-#     librime-octagram is the plugin that reads the .gram model, librime-lua the
-#     one 白霜's lua filters need. kcm-fcitx5 stays KDE-only: it links Plasma's
-#     KCM framework and would drag Plasma libraries into the other four.
-#   * components = the shared shelf that every desktop enables here:
-#     fedora-atomic-base (catalog/components.toml) carries the part of Fedora's
-#     base-atomic manifest that a fedora-bootc base does not already ship.
-#   * remove = what must not survive the desktop stage: either on purpose
-#     ([kde] ibus) or because upstream excludes it by name (exclude-packages in
-#     kinoite-shared.yaml and budgie-atomic-common.yaml).
-#
-# Decided, not applied: upstream also flips the identity package to
-# fedora-release-<variant> (fedora.yaml). These images keep the generic Fedora
-# identity instead - no identity package is installed. Upstream additionally
-# drops whole comps groups (comps-sync-exclude-list.yml: libreoffice,
-# gnome-desktop, container-management, base-x); that is a size decision, not a
-# completeness one, and is left untouched.
+# 与官方相比固定的四处差异（每个桌面都写了同样的 drop）：
+#   kernel*        内核由 stages/kernel.Containerfile 装（OGC 6.18 + akmod）
+#   fedora-release-<variant>  不换身份包，保持通用 Fedora
+#   rpm-ostree 及其 Discover 后端  bootc 部署没有 rpm-ostree 守护进程
+#   ibus*          输入法换成 fcitx5 + 白霜拼音 + 万象 LTS（stages/rime.Containerfile）
 
 [kde]
-# kde-desktop-environment + Kinoite manifest. Upstream extras the environment
-# does not carry:
-#   plasma-welcome-fedora   - not in comps, kde tracker issue #295
-#   plasma-keyboard         - kept explicitly over maliit
-#   kamera                  - KIO/KCM used by Dolphin and Gwenview
-#   gdb                     - so DrKonqi can produce a backtrace
-#   vulkan-tools, xdpyinfo  - for KInfoCenter
-#   plasma-discover-flatpak - upstream uses plasma-discover-rpm-ostree; bootc
-#                             has no rpm-ostree daemon, so the Flatpak backend
-#                             is the one Discover can actually use here
-#   kate, gwenview          - live in kde-software-development / kde-media,
-#                             never in @kde-apps, so no group pulls them in
-groups = [
-  "base-graphical", "core", "desktop-accessibility", "dial-up", "fonts",
-  "guest-desktop-agents", "hardware-support", "kde-desktop",
-  "multimedia", "networkmanager-submodules", "printing", "standard",
-  "firefox", "kde-apps", "libreoffice",
-]
-packages = [
+variant = "kinoite"
+extra_manifests = ["kinoite-shared.yaml"]
+
+add = [
   "fcitx5", "fcitx5-autostart", "fcitx5-chinese-addons", "fcitx5-configtool",
   "fcitx5-gtk", "fcitx5-qt", "fcitx5-rime", "librime-lua", "librime-octagram",
-  "kcm-fcitx5",
-  "kate", "gwenview",
-  "plasma-welcome-fedora", "plasma-keyboard", "kamera", "gdb",
-  "vulkan-tools", "xdpyinfo", "plasma-discover-flatpak",
-]
-components = ["fedora-atomic-base"]
-# ibus arrives through nothing but the image's own package list, and fcitx5 is
-# what runs here. The two Discover entries are exactly what upstream excludes:
-# with them installed Discover asks a PackageKit daemon that cannot start on a
-# bootc image, gets no answer, and the window stops responding.
-remove = [
-  "ibus",
-  "plasma-discover-packagekit",
-  "plasma-discover-offline-updates",
+  "kate", "gwenview", "plasma-discover-flatpak", "kcm-fcitx5",
 ]
 
-[gnome]
-# workstation-product-environment + Silverblue manifest.
-#   papers-previewer, papers-thumbnailer - print preview and PDF thumbnails in
-#                                          the file manager (silverblue-common)
-#   openssl                              - needed by the GSConnect extension
-# Not taken: fedora-release-silverblue (identity swap, see the note above) and
-# gnome-software-rpm-ostree, whose backend needs an rpm-ostree daemon this
-# image does not have.
-groups = [
-  "base-graphical", "container-management", "core", "desktop-accessibility",
-  "firefox", "fonts", "gnome-desktop", "guest-desktop-agents",
-  "hardware-support", "libreoffice", "multimedia",
-  "networkmanager-submodules", "printing", "workstation-product",
+drop = [
+  "fedora-release-kinoite",
+  "rpm-ostree",
+  "plasma-discover-rpm-ostree",
+  "ibus",
+  "ibus*",
+  "kernel*",
 ]
-packages = [
-  "openssl", "papers-previewer", "papers-thumbnailer",
+
+components = []
+remove = ["ibus"]
+
+[gnome]
+variant = "silverblue"
+extra_manifests = ["silverblue-common.yaml"]
+
+add = [
   "fcitx5", "fcitx5-autostart", "fcitx5-chinese-addons", "fcitx5-configtool",
   "fcitx5-gtk", "fcitx5-qt", "fcitx5-rime", "librime-lua", "librime-octagram",
 ]
-components = ["fedora-atomic-base"]
+
+drop = [
+  "fedora-release-silverblue",
+  "rpm-ostree",
+  "gnome-software-rpm-ostree",
+  "ibus",
+  "ibus*",
+  "kernel*",
+]
+
+components = []
 remove = ["ibus"]
 
 [sway]
-# sway-desktop-environment + Sway Atomic manifest. Upstream names 26 packages
-# the environment leaves out (file manager and its plugins, policy-kit agent,
-# applet, audio and clipboard helpers) plus the Fedora branding fedora.yaml
-# adds to every variant.
-groups = [
-  "base-graphical", "core", "dial-up", "fonts", "guest-desktop-agents",
-  "hardware-support", "multimedia", "networkmanager-submodules", "printing",
-  "standard", "swaywm",
-]
-packages = [
-  "Thunar", "thunar-archive-plugin", "xarchiver",
-  "NetworkManager-openconnect-gnome", "NetworkManager-openvpn-gnome",
-  "network-manager-applet", "blueman", "bolt",
-  "gvfs", "gvfs-smb", "imv", "kanshi", "lxqt-policykit", "pam_oo7",
-  "pavucontrol", "playerctl", "pulseaudio-utils", "pinentry-gnome3",
-  "sddm", "sddm-wayland-sway", "sway-config-fedora",
-  "system-config-printer", "wev", "wl-clipboard", "wlr-randr", "wlsunset",
-  "fedora-bookmarks", "fedora-chromium-config", "fedora-flathub-remote",
-  "fedora-workstation-backgrounds", "fedora-workstation-repositories",
-  "toolbox", "flatpak",
+variant = "sway-atomic"
+extra_manifests = ["sway-atomic-common.yaml"]
+
+add = [
   "fcitx5", "fcitx5-autostart", "fcitx5-chinese-addons", "fcitx5-configtool",
   "fcitx5-gtk", "fcitx5-qt", "fcitx5-rime", "librime-lua", "librime-octagram",
 ]
-components = ["fedora-atomic-base"]
+
+drop = [
+  "fedora-release-sway-atomic",
+  "rpm-ostree",
+  "ibus",
+  "ibus*",
+  "kernel*",
+]
+
+components = []
 remove = ["ibus"]
 
 [budgie]
-# budgie-desktop-environment + Budgie Atomic manifest.
-#   plasma-discover-flatpak - upstream installs plasma-discover-rpm-ostree;
-#                             bootc has no rpm-ostree, so Flatpak backend here
-groups = [
-  "base-x", "budgie-desktop", "budgie-desktop-apps", "core",
-  "desktop-accessibility", "dial-up", "fonts", "guest-desktop-agents",
-  "hardware-support", "input-methods", "multimedia",
-  "networkmanager-submodules", "printing", "standard",
-]
-packages = [
-  "plasma-discover-flatpak",
+variant = "budgie-atomic"
+extra_manifests = ["budgie-atomic-common.yaml"]
+
+add = [
   "fcitx5", "fcitx5-autostart", "fcitx5-chinese-addons", "fcitx5-configtool",
   "fcitx5-gtk", "fcitx5-qt", "fcitx5-rime", "librime-lua", "librime-octagram",
-]
-components = ["fedora-atomic-base"]
-# Same Discover story as KDE, and the same names budgie-atomic-common.yaml
-# excludes; that manifest also excludes gnome-software, since Budgie uses
-# Discover, and this environment does not pull it in anyway. ibus comes with
-# @input-methods in principle; it is named here so a future comps change cannot
-# quietly bring it back next to fcitx5.
-remove = [
-  "ibus",
-  "plasma-discover-packagekit",
-  "plasma-discover-offline-updates",
 ]
 
-[cosmic]
-# cosmic-desktop-environment + COSMIC Atomic manifest.
-#   xdg-desktop-portal-gtk - Flatpak portals (cosmic-atomic-common.yaml)
-groups = [
-  "base-graphical", "core", "cosmic-desktop", "cosmic-desktop-apps",
-  "desktop-accessibility", "dial-up", "firefox", "fonts",
-  "guest-desktop-agents", "hardware-support", "input-methods", "libreoffice",
-  "multimedia", "networkmanager-submodules", "printing", "standard",
+drop = [
+  "fedora-release-budgie-atomic",
+  "rpm-ostree",
+  "plasma-discover-rpm-ostree",
+  "ibus",
+  "ibus*",
+  "kernel*",
 ]
-packages = [
-  "xdg-desktop-portal-gtk",
-  "fedora-chromium-config", "fedora-flathub-remote",
-  "fedora-workstation-backgrounds", "fedora-workstation-repositories",
-  "fcitx5", "fcitx5-autostart", "fcitx5-chinese-addons", "fcitx5-configtool",
-  "fcitx5-gtk", "fcitx5-qt", "fcitx5-rime", "librime-lua", "librime-octagram",
-]
-components = ["fedora-atomic-base"]
+
+components = []
 remove = ["ibus"]
 
-# ---- Environment options, NOT installed -----------------------------------
-# Kept here so a later "add one thing" step has the exact Fedora vocabulary:
-#   kde-desktop-environment:    3d-printing cloud-management firefox kde-apps
-#                               kde-education kde-media kde-pim libreoffice
-#   workstation-product-env:   domain-client
-#   sway-desktop-environment:  firefox swaywm-extended
-#   budgie-desktop-environment: (none)
-#   cosmic-desktop-environment: (none)
+[cosmic]
+variant = "cosmic-atomic"
+extra_manifests = ["cosmic-atomic-common.yaml"]
+
+add = [
+  "fcitx5", "fcitx5-autostart", "fcitx5-chinese-addons", "fcitx5-configtool",
+  "fcitx5-gtk", "fcitx5-qt", "fcitx5-rime", "librime-lua", "librime-octagram",
+]
+
+drop = [
+  "fedora-release-cosmic-atomic",
+  "rpm-ostree",
+  "ibus",
+  "ibus*",
+  "kernel*",
+]
+
+components = []
+remove = ["ibus"]
