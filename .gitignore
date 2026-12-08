@@ -1,0 +1,5 @@
+# compose pipeline scratch
+compose/build/
+__pycache__/
+*.pyc
+*.log
