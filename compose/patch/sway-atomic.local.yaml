@@ -34,12 +34,11 @@ packages:
 - fcitx5-rime
 - librime-lua
 - librime-octagram
-# Sway reads no XDG autostart entries, so fcitx5-autostart's desktop file never
-# runs there. dex-autostart replays the entries from the sway session instead;
-# the exec line that calls it is written by stages/custom.Containerfile, into
-# whichever config.d directory the image actually ships.
-#
-# The package is dex-autostart, not dex: in Fedora "dex" is the Dextrous text
-# editor and ships no autostart replay at all. Same upstream (jceb/dex), which
-# is why the option names below are unchanged.
-- dex-autostart
+# XDG autostart needs no extra package. sway-config-fedora ships
+# /usr/share/sway/config.d/95-xdg-desktop-autostart.conf, which waits for an SNI
+# tray and then starts sway-xdg-autostart.target; that target belongs to
+# sway-systemd, which the desktop pulls in as a dependency (0.4.1-5.fc45 is in
+# the image). systemd's xdg-autostart-generator turns
+# /etc/xdg/autostart/org.fcitx.Fcitx5.desktop -- shipped by fcitx5-autostart --
+# into a user service, so fcitx5 starts with the session. dex-autostart was
+# dropped: it replays the same entries a second time.
