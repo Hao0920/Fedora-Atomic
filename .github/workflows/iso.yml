@@ -29,6 +29,14 @@ on:
         description: "Image tag to package (empty = latest)"
         type: string
         default: ""
+      image_type:
+        description: "bootc-image-builder --type value"
+        type: choice
+        default: bootc-installer
+        options:
+          - bootc-installer
+          - anaconda-iso
+          - iso
       release:
         description: "Also attach the ISO parts to a GitHub Release"
         type: boolean
@@ -102,7 +110,7 @@ jobs:
             -v /var/lib/containers/storage:/var/lib/containers/storage \
             -v "$PWD/output:/output" \
             "$BIB" build \
-            --type iso \
+            --type "${{ inputs.image_type }}" \
             --rootfs btrfs \
             --output /output \
             --progress verbose \
@@ -139,7 +147,7 @@ jobs:
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: iso-${{ inputs.machine }}
+          name: ${{ inputs.image_type }}-${{ inputs.machine }}
           path: ${{ steps.iso.outputs.glob }}*
           retention-days: 14
 
@@ -153,5 +161,5 @@ jobs:
           shopt -s nullglob
           files=( "${{ steps.iso.outputs.glob }}"* )
           gh release create "iso-${MACHINE}-${stamp}" "${files[@]}" \
-            --title "installer ISO ${MACHINE} ${stamp}" \
-            --notes "bootc-image-builder installer ISO for ${MACHINE}, built from ${{ steps.image.outputs.ref }}. Concatenate the .part files with: cat <prefix>.iso.part* > fedora-atomic-${MACHINE}.iso"
+            --title "${{ inputs.image_type }} ${MACHINE} ${stamp}" \
+            --notes "${{ inputs.image_type }} built by bootc-image-builder for ${MACHINE}, from ${{ steps.image.outputs.ref }}. Concatenate the .part files with: cat <prefix>.iso.part* > fedora-atomic-${MACHINE}.iso"
