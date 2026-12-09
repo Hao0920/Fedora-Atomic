@@ -127,26 +127,14 @@ fi
 # here the kernel for its release either exists or the build has to stop,
 # because a newer userspace on an older kernel is the one combination that must
 # never be published.
+#
+# So exactly one tag is probed: <kind>-<RELEASEVER>. Falling back to the two
+# releases below used to look defensive, but a composed desktop still reports
+# its own (newer) release, so every such candidate ended in the same refusal -
+# the fallback could never change the outcome, only spend two more registry
+# round trips per machine and delay the message.
 
 ogc_repo="ghcr.io/ublue-os/akmods"
-
-manifest_exists() {
-  podman manifest inspect "$1" >/dev/null 2>&1
-}
-
-resolve_ogc() {
-  local kind="$1" version="$2" candidate
-  for candidate in "$version" "$((version - 1))" "$((version - 2))"; do
-    if [ "$candidate" -lt 40 ]; then
-      continue
-    fi
-    if manifest_exists "$ogc_repo:$kind-$candidate"; then
-      printf '%s %s\n' "$kind-$candidate" "$candidate"
-      return 0
-    fi
-  done
-  return 1
-}
 
 echo "machine          $MACHINE"
 echo "image            $IMAGE:$TAG"
@@ -206,18 +194,17 @@ if ! [[ "$RELEASEVER" =~ ^[0-9]{2}$ ]]; then
   exit 1
 fi
 
-if ! parsed="$(resolve_ogc "$KERNEL_KIND" "$RELEASEVER")"; then
-  echo "no $KERNEL_KIND kernel for Fedora $RELEASEVER or the two releases below" >&2
-  echo "the compose job should have held this machine at an older release" >&2
-  exit 1
-fi
-KERNEL_TAG="${parsed% *}"
-KERNEL_VER="${parsed#* }"
+KERNEL_TAG="$KERNEL_KIND-$RELEASEVER"
 KERNEL_IMAGE="$ogc_repo:$KERNEL_TAG"
 
-if [ "$KERNEL_VER" != "$RELEASEVER" ]; then
-  echo "composed desktop is Fedora $RELEASEVER but OGC only has $KERNEL_TAG" >&2
-  echo "refusing to mix releases; the compose job should have produced a $KERNEL_VER desktop" >&2
+# The probe is also the release guard: the tag names this release, so an image
+# that says Fedora 45 can only be paired with ogc-45. A missing tag means the
+# release moved between the compose job and this one, and the build stops
+# instead of pairing a newer userspace with an older kernel.
+if ! podman manifest inspect "$KERNEL_IMAGE" >/dev/null 2>&1; then
+  echo "no $KERNEL_TAG in $ogc_repo" >&2
+  echo "compose/release.sh only picks releases that publish both kernels;" >&2
+  echo "a missing tag here means the composed desktop and the kernel releases disagree" >&2
   exit 1
 fi
 
