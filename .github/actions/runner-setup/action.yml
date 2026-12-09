@@ -1,0 +1,85 @@
+# One definition of "make this runner able to build": free the disk, install
+# podman, log in to ghcr.io. The compose and build jobs both need it and used to
+# carry two copies of the same three steps; only the free-space threshold and
+# the manifest reader differ, so they are inputs here.
+#
+# Reference: docs.github.com "Creating a composite action" - "Composite actions
+# allow you to collect a series of workflow job steps into a single action which
+# you can then run as a single job step in multiple workflows."
+
+name: runner setup
+description: Free disk space, install podman and log in to ghcr.io.
+
+inputs:
+  min-free:
+    description: "Free space in GB below which the preinstalled toolchains are removed"
+    required: false
+    default: "30"
+  python-yaml:
+    description: "Install python3-yaml, which compose/manifest.py needs"
+    required: false
+    default: "false"
+  registry-user:
+    description: "User name for the ghcr.io login"
+    required: true
+  registry-token:
+    description: "Token for the ghcr.io login"
+    required: true
+
+runs:
+  using: composite
+  steps:
+    # The hosted image ships toolchains this build never uses. They are only
+    # removed when the runner is actually short of space, and the second pass
+    # (apt purge) only runs when the first one was not enough.
+    - name: Free disk space
+      shell: bash
+      env:
+        MIN_FREE: ${{ inputs.min-free }}
+      run: |
+        set -euo pipefail
+        avail() { df -BG --output=avail / | tail -1 | tr -dc '0-9'; }
+        echo "free before: $(avail) GB"
+        if [ "$(avail)" -lt "$MIN_FREE" ]; then
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /opt/hostedtoolcache/CodeQL /usr/local/share/boost || true
+        fi
+        if [ "$(avail)" -lt $((MIN_FREE - 10)) ]; then
+          sudo apt-get -qq purge -y '^llvm-.*' '^temurin-.*' '^mongodb-.*' '^mysql-.*' || true
+          sudo apt-get -qq autoremove -y || true
+        fi
+        echo "free after: $(avail) GB"
+
+    # python3-yaml is for compose/manifest.py, which expands the official
+    # manifest on the runner rather than inside the image: the build itself then
+    # needs no python at all, only dnf5 and bash.
+    - name: Install podman
+      shell: bash
+      env:
+        PYTHON_YAML: ${{ inputs.python-yaml }}
+      run: |
+        set -euo pipefail
+        sudo apt-get -qq update
+        packages=(podman uidmap slirp4netns fuse-overlayfs)
+        if [ "$PYTHON_YAML" = "true" ]; then
+          packages+=(python3-yaml)
+        fi
+        sudo apt-get -qq install -y "${packages[@]}"
+        podman --version
+        if [ "$PYTHON_YAML" = "true" ]; then
+          python3 -c 'import yaml; print("pyyaml", yaml.__version__)'
+        fi
+
+    # A rootless podman writes its credentials to $XDG_RUNTIME_DIR; pinning one
+    # path in the job env (REGISTRY_AUTH_FILE) makes the same login usable here
+    # and by every later pull.
+    - name: Log in to ghcr.io
+      shell: bash
+      env:
+        REGISTRY_USER: ${{ inputs.registry-user }}
+        REGISTRY_TOKEN: ${{ inputs.registry-token }}
+      run: |
+        set -euo pipefail
+        printf '%s\n' "$REGISTRY_TOKEN" |
+          podman login ghcr.io -u "$REGISTRY_USER" \
+            --authfile "${REGISTRY_AUTH_FILE:-/tmp/ghcr-auth.json}" --password-stdin
