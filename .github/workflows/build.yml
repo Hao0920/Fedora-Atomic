@@ -218,6 +218,24 @@ jobs:
           # an ostree repository on the runner.
           bash compose/compose.sh "$VARIANT" 2>&1 | tee "compose-$VARIANT.log"
 
+      # Every nightly run adds one version to each package; container storage
+      # itself is free (docs.github.com, "GitHub Packages billing": "Container
+      # image storage and bandwidth ... is currently free"), so this is about
+      # the version list, not the bill. Keeping the newest 14 leaves a two-week
+      # window to roll back by tag.
+      #
+      # The action needs the repository to hold the Admin role on the package
+      # (Package settings -> Manage Actions Access); otherwise the job-level
+      # github.token cannot delete versions. continue-on-error keeps a refused
+      # prune from reddening a build that otherwise succeeded.
+      - name: Prune old image versions
+        continue-on-error: true
+        uses: actions/delete-package-versions@v5
+        with:
+          package-name: fedora-atomic-compose-${{ matrix.variant }}
+          package-type: container
+          min-versions-to-keep: 14
+
   build:
     name: build (${{ matrix.machine }})
     needs: [prepare, compose]
@@ -296,6 +314,17 @@ jobs:
         if: always()
         run: |
           podman images --format '{{.Repository}}:{{.Tag}} {{.Size}}' | head -20
+
+      # Only after a push: without it the tag this run would have added does not
+      # exist, and deleting older versions would leave fewer than intended.
+      - name: Prune old image versions
+        if: needs.prepare.outputs.push == 'true'
+        continue-on-error: true
+        uses: actions/delete-package-versions@v5
+        with:
+          package-name: fedora-atomic-${{ matrix.machine }}
+          package-type: container
+          min-versions-to-keep: 14
 
   cleanup:
     name: prune old runs
