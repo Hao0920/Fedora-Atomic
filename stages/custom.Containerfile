@@ -19,8 +19,9 @@
 #
 # Kernel swap stays out of the manifest on purpose: exclude-packages matches
 # exact names, so excluding "kernel" would exclude the OGC kernel as well, and
-# the OGC kernel is older than the official one (7.3.6 vs 7.3.8 in Fedora 45),
-# so dnf would always prefer the repository copy. Installing the kernel from
+# the OGC kernel carries its own version/release (6.18.64-ogc1.1 at the time of
+# writing) that sorts below the repository kernel (7.3.x in Fedora 45), so
+# dnf would always prefer the repository copy. Installing the kernel from
 # local rpm files on top of the composed image is the one place where the
 # version comparison is bypassed.
 #
@@ -146,6 +147,16 @@ RUN set -eux; \
         /tmp/kernel-rpms/kernel-modules-*.rpm \
         /tmp/kernel-rpms/kernel-devel-*.rpm \
         /tmp/kernel-rpms/kernel-devel-matched-*.rpm; \
+    # kernel-modules-*.rpm above also matches kernel-modules-extra-*.rpm, so
+    # extra modules are installed whenever the OGC rpm set ships them. Report
+    # the outcome instead of assuming it: extra carries drivers (some NICs,
+    # filesystems and watchdogs) that the official manifest lists, and a build
+    # log entry is what makes the absence visible on the next upgrade.
+    if rpm -q kernel-modules-extra >/dev/null 2>&1; then \
+        echo "kernel-modules-extra: $(rpm -q kernel-modules-extra)"; \
+    else \
+        echo "note: the OGC rpm set carries no kernel-modules-extra; extra kernel modules are absent (deviation from the official manifest)" >&2; \
+    fi; \
     for hook in 05-rpmostree.install 50-dracut.install; do \
         if [ -e "$kernel_install_d/$hook.bak" ]; then \
             mv -f "$kernel_install_d/$hook.bak" "$kernel_install_d/$hook"; \
