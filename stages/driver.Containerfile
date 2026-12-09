@@ -94,8 +94,17 @@ RUN set -eux; \
     printf '%s\n' \
       'add_drivers+=" nvidia nvidia_modeset nvidia_drm nvidia_uvm "' \
       > /usr/lib/dracut/dracut.conf.d/90-nvidia.conf; \
+    # firmware=drop: the closed 580 branch does not use nouveau's open firmware,
+    # so nvidia-gpu-firmware is removed - this is the one deliberate deviation
+    # from the official package list on legacy machines. rpm -e is used instead
+    # of dnf5 remove because dnf5 also takes away anything it considers unused
+    # (see the note in rime.Containerfile).
     if [ "$FIRMWARE" = drop ]; then \
-        dnf5 -y remove nvidia-gpu-firmware 2>/dev/null || echo "base ships no nvidia-gpu-firmware, skipping"; \
+        if rpm -q nvidia-gpu-firmware >/dev/null 2>&1; then \
+            rpm -e --nodeps nvidia-gpu-firmware; \
+        else \
+            echo "base ships no nvidia-gpu-firmware, skipping"; \
+        fi; \
     fi; \
     echo "Rebuilding initramfs for kernel $kver"; \
     env DRACUT_NO_XATTR=1 dracut --force --verbose "$initramfs" "$kver"; \
@@ -112,7 +121,16 @@ RUN set -eux; \
         fi; \
     done; \
     echo "NVIDIA modules verified in initramfs"; \
-    dnf5 -y remove --no-autoremove akmods kmodtool kernel-devel-matched "kernel-devel-$kver" gcc cpp make rpm-build; \
+    # Build-only tooling is dropped one package at a time with rpm -e. A dnf5
+    # remove here also cleaned out packages the manifest asks for (ark, zip and
+    # the srpm macro packages went with gcc/rpm-build in the build log), because
+    # dnf5 cannot tell a deliberately installed package from an auto-installed
+    # one inside a container build.
+    for pkg in akmods kmodtool kernel-devel-matched "kernel-devel-$kver" \
+               gcc cpp make rpm-build; do \
+        if rpm -q "$pkg" >/dev/null 2>&1; then \
+            rpm -e --nodeps "$pkg"; \
+        fi; \
+    done; \
     rm -rf /run/akmods /var/cache/akmods /usr/lib/rpm/macros.d/macros.nvidia-closed; \
     dnf5 -y clean all
-
