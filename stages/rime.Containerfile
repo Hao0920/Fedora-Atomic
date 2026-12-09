@@ -28,6 +28,12 @@
 # How librime picks a *.custom.yaml up: every schema gets <schema_id>.custom
 # auto-patched in (src/rime/config/auto_patch_config_plugin.cc), so one small
 # patch per schema id is enough - no schema file is edited.
+#
+# unzip is removed with rpm -e, not dnf5 remove. Inside a container dnf5 treats
+# every package as auto-installed, so `remove` also takes away anything nothing
+# else depends on - the build log shows ark, ark-libs and zip going down together
+# with unzip, and `--no-autoremove` does not stop it. rpm -e touches exactly the
+# package named and leaves the manifest's own packages alone.
 
 ARG BASE
 FROM ${BASE}
@@ -48,7 +54,9 @@ RUN set -eux; \
     curl -fL --retry 5 --retry-delay 5 --max-time 1800 \
       -o "$RIME_DIR/wanxiang-lts-zh-hans.gram" "$WANXIANG_URL"; \
     sha256sum "$RIME_DIR/wanxiang-lts-zh-hans.gram"; \
-    dnf5 -y remove --no-autoremove unzip; \
+    if rpm -q unzip >/dev/null 2>&1; then \
+        rpm -e --nodeps unzip; \
+    fi; \
     dnf5 -y clean all; \
     rm -f /var/log/dnf5.log* /var/log/dnf.log* /var/log/hawkey.log* \
       /var/log/akmods/akmods.log*; \
