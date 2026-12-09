@@ -32,11 +32,11 @@ on:
       image_type:
         description: "bootc-image-builder --type value"
         type: choice
-        default: bootc-installer
+        default: iso
         options:
-          - bootc-installer
-          - anaconda-iso
           - iso
+          - anaconda-iso
+          - bootc-installer
       release:
         description: "Also attach the ISO parts to a GitHub Release"
         type: boolean
@@ -72,6 +72,30 @@ jobs:
           min-free: 45
           registry-user: ${{ github.actor }}
           registry-token: ${{ github.token }}
+
+      # osbuild unpacks the image and, for --type iso, roughly two thousand
+      # rpm packages into /var/lib/containers/storage.  On the runner that
+      # store is an overlay on ext4, and the build failed there with
+      #   error: error reading from file sha256:...
+      # after logging "Not using native diff for overlay".  Giving the store
+      # its own btrfs with compression removes both the overlay layers and the
+      # shared filesystem from the equation; the same pattern is what the
+      # Bazzite ISO build uses in its workflow.
+      - name: Mount container storage on btrfs loopback
+        run: |
+          set -euo pipefail
+          img=/mnt/podman-storage.img
+          mnt=/mnt/podman-storage
+          sudo truncate -s 90G "$img"
+          sudo mkfs.btrfs -f -m single -d single "$img"
+          sudo podman system reset --force
+          loop="$(sudo losetup --find --show --direct-io=on "$img" 2>/dev/null \
+                  || sudo losetup --find --show "$img")"
+          sudo mkdir -p "$mnt"
+          sudo mount -o compress-force=zstd:2,discard=async,noatime "$loop" "$mnt"
+          sudo mkdir -p "$mnt/storage"
+          sudo mount --bind "$mnt/storage" /var/lib/containers/storage
+          df -hT /var/lib/containers/storage
 
       - name: Validate configuration
         env:
