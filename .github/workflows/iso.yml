@@ -101,9 +101,12 @@ jobs:
             --security-opt label=type:unconfined_t \
             -v /var/lib/containers/storage:/var/lib/containers/storage \
             -v "$PWD/output:/output" \
-            "$BIB" \
+            "$BIB" build \
             --type iso \
-            --local \
+            --rootfs btrfs \
+            --output /output \
+            --progress verbose \
+            --chown "$(id -u):$(id -g)" \
             "${{ steps.image.outputs.ref }}"
 
           echo "--- produced ---"
