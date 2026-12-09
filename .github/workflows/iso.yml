@@ -106,6 +106,7 @@ jobs:
             --rootfs btrfs \
             --output /output \
             --progress verbose \
+            --use-librepo=false \
             --chown "$(id -u):$(id -g)" \
             "${{ steps.image.outputs.ref }}"
 
