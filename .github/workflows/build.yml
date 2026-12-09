@@ -1,6 +1,6 @@
 name: build
 
-# Two jobs, because the fleet is no longer "pull an official image and edit it".
+# Three jobs, because the fleet is no longer "pull an official image and edit it".
 #
 #   compose  one job per desktop: clone the official atomic-desktops/config
 #            manifest for the release the OGC kernel exists in, expand it with
@@ -11,6 +11,9 @@ name: build
 #            moves to, instead of `rpm-ostree compose image` in a Koji root task.
 #   build    fifteen jobs: pull one composed desktop and run this repo's stages
 #            (repos, custom, driver, rime, overlay) on top of it.
+#   cleanup  runs after every build, also when one of them failed, and deletes
+#            the runs of this workflow older than the newest KEEP. The Actions
+#            list then shows only the recent attempts.
 #
 # Fifteen machines on five desktops means the compose result is pulled by three
 # jobs instead of being repeated in each of them: ibus is excluded once, in the
@@ -293,3 +296,76 @@ jobs:
         if: always()
         run: |
           podman images --format '{{.Repository}}:{{.Tag}} {{.Size}}' | head -20
+
+  cleanup:
+    name: prune old runs
+    needs: [build]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+
+    # Job-level permissions replace the workflow ones, so this job holds only
+    # what it needs: "Actions" write is what the API requires to delete a run
+    # (docs.github.com, "Delete a workflow run": fine-grained token permission
+    # set "Actions" repository permissions (write)).
+    permissions:
+      actions: write
+
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      WORKFLOW: build.yml
+      # How many completed runs to keep. 10 is roughly ten days of the nightly
+      # schedule; raise or lower it here.
+      KEEP: "10"
+
+    steps:
+      # GitHub only lets a run be deleted once it is completed, or is more than
+      # two weeks old (docs.github.com, "Deleting a workflow run"). Filtering
+      # to completed runs therefore also skips the run that is executing this
+      # job: it is still in_progress, so the count is KEEP historical runs plus
+      # the one on screen.
+      #
+      # Deleting a run also deletes its logs and artifacts (docs.github.com,
+      # "Artifacts from deleted workflow runs"), which is why the list shrinks
+      # rather than only being hidden.
+      - name: Delete all but the newest runs
+        # Pruning is housekeeping: if the API refuses, say so and leave the run
+        # list alone rather than turning a successful build red.
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+
+          list="$(mktemp)"
+          # workflow_id may be the file name (docs.github.com, "List workflow
+          # runs for a workflow": "You can also pass the workflow file name as
+          # a string"). Each page is one object, so --paginate prints one
+          # "created_at id" line per run, in host order.
+          gh api --paginate \
+            "/repos/$GH_REPO/actions/workflows/$WORKFLOW/runs?per_page=100&status=completed" \
+            --jq '.workflow_runs[] | "\(.created_at) \(.id)"' > "$list"
+
+          total="$(wc -l < "$list")"
+          echo "completed runs: $total, keeping the newest $KEEP"
+          if [ "$total" -le "$KEEP" ]; then
+            echo "nothing to delete"
+            exit 0
+          fi
+
+          # ISO-8601 timestamps compare correctly as plain text, so sorting
+          # newest first does not depend on the order the API returns pages in.
+          sort -r "$list" -o "$list"
+          failed=0
+          while read -r at id; do
+            if gh api --silent -X DELETE "/repos/$GH_REPO/actions/runs/$id"; then
+              echo "deleted $id ($at)"
+            else
+              echo "could not delete $id ($at), leaving it"
+              failed=$((failed + 1))
+            fi
+            # 100 deletions at once stay far below the REST rate limit; the
+            # pause only protects the secondary limit.
+            sleep 0.2
+          done < <(tail -n "+$((KEEP + 1))" "$list")
+
+          echo "left $failed run(s) in place"
