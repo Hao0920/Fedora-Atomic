@@ -86,8 +86,11 @@ jobs:
           ref="ghcr.io/$owner/fedora-atomic-$MACHINE:$tag"
           echo "ref=$ref" >> "$GITHUB_OUTPUT"
 
+          # --authfile belongs to the pull subcommand, not to podman itself:
+          # podman 4.9 (the version apt ships on ubuntu-24.04) rejects
+          # `podman --authfile ... pull` with "unknown flag: --authfile".
           sudo podman pull -q "$BIB"
-          sudo podman --authfile "$REGISTRY_AUTH_FILE" pull "$ref"
+          sudo podman pull --authfile "$REGISTRY_AUTH_FILE" "$ref"
           sudo podman images --format '{{.Repository}}:{{.Tag}}  {{.ID}}' | head -5
 
       - name: Build installer ISO
