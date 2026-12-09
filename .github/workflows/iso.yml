@@ -101,22 +101,40 @@ jobs:
           sudo podman pull --authfile "$REGISTRY_AUTH_FILE" "$ref"
           sudo podman images --format '{{.Repository}}:{{.Tag}}  {{.ID}}' | head -5
 
+          # The installer types embed the image itself, so pin the digest
+          # rather than the moving :latest tag.
+          digest="$(sudo podman image inspect --format '{{.Digest}}' "$ref" 2>/dev/null || true)"
+          if [ -n "$digest" ]; then
+            echo "payload=${ref%:*}@$digest" >> "$GITHUB_OUTPUT"
+          else
+            echo "payload=$ref" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Build installer ISO
         run: |
           set -euo pipefail
           mkdir -p output
+
+          # bootc install print-configuration on this image is all null, so
+          # bootc-image-builder cannot infer the installer payload and fails
+          # with "no installer payload bootc ref set" unless told explicitly.
+          args=(
+            --type "${{ inputs.image_type }}"
+            --rootfs btrfs
+            --output /output
+            --progress verbose
+            --use-librepo=false
+            --chown "$(id -u):$(id -g)"
+          )
+          if [ "${{ inputs.image_type }}" = bootc-installer ]; then
+            args+=(--installer-payload-ref "${{ steps.image.outputs.payload }}")
+          fi
+
           sudo podman run --rm --privileged \
             --security-opt label=type:unconfined_t \
             -v /var/lib/containers/storage:/var/lib/containers/storage \
             -v "$PWD/output:/output" \
-            "$BIB" build \
-            --type "${{ inputs.image_type }}" \
-            --rootfs btrfs \
-            --output /output \
-            --progress verbose \
-            --use-librepo=false \
-            --chown "$(id -u):$(id -g)" \
-            "${{ steps.image.outputs.ref }}"
+            "$BIB" build "${args[@]}" "${{ steps.image.outputs.ref }}"
 
           echo "--- produced ---"
           find output -type f -name '*.iso' -printf '%p  %s bytes\n'
