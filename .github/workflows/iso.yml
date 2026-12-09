@@ -1,0 +1,150 @@
+name: iso
+
+# The in-place path (bootc install to-existing-root) has to cope with whatever
+# the old /boot, /var and /etc already contain: BLS entries left by tuned,
+# missing initramfs files, an ESP with no mountpoint, and a stale bootupd
+# state.  An installer ISO does not.  This workflow packages one already
+# published machine image into an Anaconda installer ISO with
+# bootc-image-builder, so a machine can be installed from scratch: partitions
+# are recreated, the installer creates the first user, and /var starts empty.
+#
+# bootc-image-builder is one of the two "external" installers the bootc
+# documentation points at (the other is Anaconda).  Everything here runs
+# rootful on purpose: bootc-image-builder needs --privileged and reads the
+# image from /var/lib/containers/storage, so the image is pulled with sudo
+# into that same store instead of the rootless one.
+#
+# A machine image with drivers and rime data is well over 2 GiB, and GitHub
+# caps a single release asset at 2 GiB, so the ISO is split into 1.8 GiB parts
+# above that size; download them and `cat` the parts back into one file.
+
+on:
+  workflow_dispatch:
+    inputs:
+      machine:
+        description: "Machine name from machines.toml"
+        type: string
+        default: kde-nvidia-legacy
+      image_tag:
+        description: "Image tag to package (empty = latest)"
+        type: string
+        default: ""
+      release:
+        description: "Also attach the ISO parts to a GitHub Release"
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+  packages: read
+
+concurrency:
+  group: iso-${{ inputs.machine }}
+  cancel-in-progress: false
+
+jobs:
+  iso:
+    name: iso (${{ inputs.machine }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+
+    env:
+      REGISTRY_AUTH_FILE: /tmp/ghcr-auth.json
+      MACHINE: ${{ inputs.machine }}
+      IMAGE_TAG: ${{ inputs.image_tag }}
+      BIB: quay.io/centos-bootc/bootc-image-builder:latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Runner setup
+        uses: ./.github/actions/runner-setup
+        with:
+          min-free: 45
+          registry-user: ${{ github.actor }}
+          registry-token: ${{ github.token }}
+
+      - name: Validate configuration
+        env:
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          python3 lib/machines.py --check
+          python3 lib/machines.py --machine "$MACHINE" --owner "$OWNER" --format text
+
+      # Rootful pull: the builder reads the image from /var/lib/containers and
+      # is started with sudo, so it must be in the root store.  The authfile
+      # written by the rootless login in runner-setup is readable by root.
+      - name: Pull images
+        id: image
+        env:
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          owner="$(printf '%s' "$OWNER" | tr '[:upper:]' '[:lower:]')"
+          tag="${IMAGE_TAG:-latest}"
+          ref="ghcr.io/$owner/fedora-atomic-$MACHINE:$tag"
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+
+          sudo podman pull -q "$BIB"
+          sudo podman --authfile "$REGISTRY_AUTH_FILE" pull "$ref"
+          sudo podman images --format '{{.Repository}}:{{.Tag}}  {{.ID}}' | head -5
+
+      - name: Build installer ISO
+        run: |
+          set -euo pipefail
+          mkdir -p output
+          sudo podman run --rm --privileged \
+            --security-opt label=type:unconfined_t \
+            -v /var/lib/containers/storage:/var/lib/containers/storage \
+            -v "$PWD/output:/output" \
+            "$BIB" \
+            --type iso \
+            --local \
+            "${{ steps.image.outputs.ref }}"
+
+          echo "--- produced ---"
+          find output -type f -name '*.iso' -printf '%p  %s bytes\n'
+
+      - name: Name and split the ISO
+        id: iso
+        run: |
+          set -euo pipefail
+          src="$(find output -type f -name '*.iso' | head -1)"
+          if [ -z "$src" ]; then
+            echo "no ISO produced" >&2
+            exit 1
+          fi
+
+          base="fedora-atomic-${MACHINE}-$(date -u +%Y%m%d-%H%M).iso"
+          mv "$src" "$base"
+          size="$(stat -c%s "$base")"
+          echo "ISO size: $size bytes"
+
+          if [ "$size" -gt $((1800 * 1024 * 1024)) ]; then
+            split -b 1800M -d -a 2 "$base" "$base.part"
+            rm -f "$base"
+          fi
+
+          ls -lh "$base"* >&2
+          echo "glob=$PWD/$base" >> "$GITHUB_OUTPUT"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: iso-${{ inputs.machine }}
+          path: ${{ steps.iso.outputs.glob }}*
+          retention-days: 14
+
+      - name: Attach to release
+        if: ${{ inputs.release }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          stamp="$(date -u +%Y%m%d-%H%M)"
+          shopt -s nullglob
+          files=( "${{ steps.iso.outputs.glob }}"* )
+          gh release create "iso-${MACHINE}-${stamp}" "${files[@]}" \
+            --title "installer ISO ${MACHINE} ${stamp}" \
+            --notes "bootc-image-builder installer ISO for ${MACHINE}, built from ${{ steps.image.outputs.ref }}. Concatenate the .part files with: cat <prefix>.iso.part* > fedora-atomic-${MACHINE}.iso"
